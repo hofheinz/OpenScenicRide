@@ -87,7 +87,8 @@ fun RidesScreen(vm: MainViewModel) {
             modifier = Modifier.widthIn(max = MAX_CONTENT_WIDTH),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // One line, scrolling sideways when the screen is too narrow for all four.
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
                 RidesView.entries.forEach { v ->
                     val count = when (v) {
                         RidesView.FIND, RidesView.CLIMBS -> null
@@ -96,9 +97,9 @@ fun RidesScreen(vm: MainViewModel) {
                     }
                     val label = v.title + (count?.let { " ($it)" } ?: "")
                     if (v == view) {
-                        Button(onClick = { view = v }) { Text(label) }
+                        Button(onClick = { view = v }) { Text(label, maxLines = 1) }
                     } else {
-                        OutlinedButton(onClick = { view = v }) { Text(label) }
+                        OutlinedButton(onClick = { view = v }) { Text(label, maxLines = 1) }
                     }
                 }
             }

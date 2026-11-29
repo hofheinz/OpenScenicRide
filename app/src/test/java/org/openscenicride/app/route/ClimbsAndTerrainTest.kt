@@ -17,7 +17,14 @@ class ClimbsAndTerrainTest {
     @Test
     fun brouterUrlsAskForRoadBikeGpx() {
         val url = Climb.ALL.first().brouterUrl()
-        assertEquals("https://brouter.de/brouter?lonlats=6.03350,45.05630|6.07020,45.09210&profile=fastbike&alternativeidx=0&format=gpx", url)
+        assertEquals("https://brouter.de/brouter?lonlats=6.03350,45.05630%7C6.07020,45.09210&profile=fastbike&alternativeidx=0&format=gpx", url)
+        // What failed in build 18: the address must be one Java's URI parser (used by Http) accepts,
+        // and the server must still see the "|".
+        for (climb in Climb.ALL) {
+            val uri = java.net.URI(climb.brouterUrl())
+            assertTrue(uri.query.contains("|"))
+            uri.toURL()
+        }
         assertTrue(Climb.ALL.all { it.averagePercent in 4.0..10.0 })
     }
 

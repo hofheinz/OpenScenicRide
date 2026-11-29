@@ -532,6 +532,10 @@ the way, from one camera, in one light. It complements planned routes; it does n
   `https://brouter.de/brouter?lonlats=…&profile=fastbike&alternativeidx=0&format=gpx`) finds the
   road; if its length differs from the classic figure by more than 25 %, the route panel says
   so. Rides → Climbs → "Ride this climb" keeps it in the library (source "climb").
+- Build 19: build 18's climbs failed with URISyntaxException: BRouter's "|" between points is
+  illegal in a Java URI, so it is sent as %7C (the server decodes it); the test now parses every
+  climb address with java.net.URI. The Rides view buttons (Find, Climbs, Favourites, History)
+  scroll sideways on narrow screens instead of squeezing the last one.
 
 ## 6. Code map
 

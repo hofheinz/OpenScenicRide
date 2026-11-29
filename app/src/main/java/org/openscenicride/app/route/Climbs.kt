@@ -20,9 +20,12 @@ data class Climb(
 ) {
     val averagePercent: Double get() = classicGainM / (classicKm * 10)
 
-    /** BRouter's route for it as GPX: the "fastbike" profile keeps to roads. */
+    /**
+     * BRouter's route for it as GPX: the "fastbike" profile keeps to roads. The "|" between the
+     * points is written %7C: Java's URI parser rejects a bare "|" (build 18 failed on it).
+     */
     fun brouterUrl(base: String = BROUTER_URL): String = String.format(
-        Locale.US, "%s?lonlats=%.5f,%.5f|%.5f,%.5f&profile=fastbike&alternativeidx=0&format=gpx",
+        Locale.US, "%s?lonlats=%.5f,%.5f%%7C%.5f,%.5f&profile=fastbike&alternativeidx=0&format=gpx",
         base, startLon, startLat, summitLon, summitLat,
     )
 
