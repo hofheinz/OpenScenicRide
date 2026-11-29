@@ -1,0 +1,48 @@
+# OpenScenicRide
+
+An open-source Android app for riding scenic routes on an indoor exercise bike. It talks to the
+bike directly over Bluetooth (no bridge app), turns your effort into a virtual road speed, and
+moves you along a route with street-level photos from open sources such as Panoramax and
+Mapillary, while the bike's resistance follows the climbs and descents.
+
+**Status: milestone 1 of 5 (v0.1).** The app connects to the bike, shows live data, changes
+resistance and lets you test a climb by hand. Routes, maps and photos come next. See
+[docs/HANDOFF.md](docs/HANDOFF.md) for the full plan, decisions and protocol notes.
+
+Built and tested against a Decathlon Domyos EB 900 and a Samsung Galaxy S24+. Bikes that speak
+the standard FTMS protocol should work too.
+
+## Install on your phone
+
+1. Open this repository's **Releases** page on the phone and open the release called
+   "Latest build".
+2. Download `OpenScenicRide.apk` and open it. Allow your browser or file manager to install
+   unknown apps when Android asks.
+3. On Samsung phones, if the installation is blocked, switch off **Auto Blocker** for a moment
+   (Settings → Security and privacy → Auto Blocker) and switch it back on afterwards.
+4. Every new build installs over the previous one; your settings are kept.
+
+## Build it yourself
+
+Every push to `main` builds the APK on GitHub Actions and replaces the "Latest build" release.
+To build locally, open the project in Android Studio, or run:
+
+```
+./gradlew assembleRelease
+```
+
+The APK ends up in `app/build/outputs/apk/release/`. Unit tests run with
+`./gradlew testReleaseUnitTest`.
+
+## Reporting problems
+
+Open the **Log** tab in the app and tap **Share log**. The log lists the bike's Bluetooth
+services, every command sent and the bike's answers, which is usually enough to see what went
+wrong.
+
+## License and credits
+
+GNU General Public License v3.0 (see [LICENSE](LICENSE)).
+
+The Domyos protocol handling is ported from [QZ (qdomyos-zwift)](https://github.com/cagnulein/qdomyos-zwift)
+by Roberto Viola and contributors, also GPL-3.0. Thank you.
