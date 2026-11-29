@@ -33,6 +33,7 @@ import org.openscenicride.app.imagery.PhotoCoverage
 import org.openscenicride.app.imagery.PhotoLoader
 import org.openscenicride.app.imagery.Sequences
 import org.openscenicride.app.imagery.StreetImage
+import org.openscenicride.app.library.RideLibrary
 import org.openscenicride.app.log.AppLog
 import org.openscenicride.app.route.GeoPoint
 import org.openscenicride.app.route.GpxWriter
@@ -142,7 +143,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** A sequence loaded for a look before riding it. */
     data class PreviewState(
-        val summary: Sequences.Summary,
+        /** The sequence id (search results) or the ride id (library). */
+        val key: String,
+        val title: String,
+        /** Set for search results; null for rides from the library. */
+        val summary: Sequences.Summary? = null,
         val loading: Boolean = true,
         /** The photos of the stretch that would be ridden, in order. */
         val run: List<StreetImage> = emptyList(),
@@ -150,6 +155,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val path: List<Pair<Double, Double>> = emptyList(),
         val error: String? = null,
     )
+
+    /** Rides kept on the phone: history (automatic) and favourites (by hand). */
+    private val rideLibrary = RideLibrary(File(app.filesDir, "library"))
+    private val _library = MutableStateFlow<List<RideLibrary.Entry>>(emptyList())
+    val library: StateFlow<List<RideLibrary.Entry>> = _library.asStateFlow()
+
+    /** Search radius (km) and road filter of the Rides tab; remembered between sessions. */
+    private val _ridesRadiusKm = MutableStateFlow(prefs.getInt(KEY_RIDES_RADIUS_KM, DEFAULT_RIDES_RADIUS_KM))
+    val ridesRadiusKm: StateFlow<Int> = _ridesRadiusKm.asStateFlow()
+    private val _roadFilter = MutableStateFlow(
+        prefs.getString(KEY_ROAD_FILTER, null)
+            ?.let { name -> Sequences.RoadFilter.entries.firstOrNull { it.name == name } }
+            ?: Sequences.RoadFilter.ALL,
+    )
+    val roadFilter: StateFlow<Sequences.RoadFilter> = _roadFilter.asStateFlow()
 
     /** Downloads and caches street photos; shared by the preview and (soon) the ride player. */
     private val photoLoaderLazy = lazy { PhotoLoader(getApplication(), USER_AGENT) }
@@ -181,6 +201,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
         )
         viewModelScope.launch { restoreRoute() }
+        viewModelScope.launch { refreshLibrary() }
         viewModelScope.launch { runPhysics() }
         viewModelScope.launch {
             // Re-apply the grade whenever a bike becomes ready, so auto resistance starts right away.
@@ -256,7 +277,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     } ?: error("The file could not be opened")
                     data to (displayName(uri)?.substringBeforeLast('.')?.takeIf { it.isNotBlank() } ?: "Route")
                 }
-                installRoute(bytes, fallbackName)
+                installRoute(bytes, fallbackName, details = { route ->
+                    RideLibrary.Details(route.name, RideLibrary.SOURCE_FILE, route.lengthM, route.totalAscentM)
+                })
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -270,7 +293,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * Makes [bytes] (a GPX file) the current route: parses it, keeps a copy, resets progress and
      * photos. [photos], when given, are the photos already known along it (photo rides).
      */
-    private suspend fun installRoute(bytes: ByteArray, fallbackName: String, photos: List<StreetImage>? = null): Route {
+    private suspend fun installRoute(
+        bytes: ByteArray,
+        fallbackName: String,
+        photos: List<StreetImage>? = null,
+        /** How to describe the ride in the library; null to leave the library alone. */
+        details: ((Route) -> RideLibrary.Details)? = null,
+    ): Route {
         val key = keyOf(bytes)
         val route = withContext(Dispatchers.IO) {
             val r = Route.fromGpx(bytes, fallbackName)
@@ -278,8 +307,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             routeFile.writeBytes(bytes)
             photoFile.delete()
             if (photos != null) photoFile.writeText(PhotoCoverage.toJson(key, photos))
+            if (details != null) {
+                runCatching { rideLibrary.record(bytes, photos, details(r), System.currentTimeMillis()) }
+                    .onFailure { AppLog.e(TAG, "Could not add the ride to the history", it) }
+            }
             r
         }
+        if (details != null) refreshLibrary()
         AppLog.d(TAG, "Opened route ${describe(route)}")
         resetPhotos(key)
         prefs.edit().putString(KEY_ROUTE_NAME, route.name).putFloat(KEY_ROUTE_PROGRESS, 0f).apply()
@@ -397,6 +431,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             routeImages = images
             logCoverage(route, images, report)
             _photos.value = PhotoState(report = report, failedRequests = failed)
+            withContext(Dispatchers.IO) {
+                runCatching { if (rideLibrary.contains(key)) rideLibrary.savePhotos(key, images) }
+            }
+            refreshLibrary()
         }
     }
 
@@ -406,6 +444,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * Looks up [query] as a place, samples Panoramax in a 12 km square around it and lists the
      * photo sequences found, longest first.
      */
+    fun setRidesRadius(km: Int) {
+        _ridesRadiusKm.value = km
+        prefs.edit().putInt(KEY_RIDES_RADIUS_KM, km).apply()
+    }
+
+    fun setRoadFilter(filter: Sequences.RoadFilter) {
+        _roadFilter.value = filter
+        prefs.edit().putString(KEY_ROAD_FILTER, filter.name).apply()
+    }
+
     fun findPhotoRides(query: String) {
         val q = query.trim()
         if (q.isEmpty() || _rides.value.searching || _rides.value.building != null) return
@@ -417,8 +465,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     _rides.value = PhotoRidesState(searched = true, error = "No place called “$q” was found.")
                     return@launch
                 }
-                val boxes = Sequences.discoveryBoxes(place.lat, place.lon, DISCOVERY_RADIUS_M, DISCOVERY_CELL_M)
-                AppLog.d(TAG, "Photo rides: ${place.name} (${place.detail}) at ${place.lat}, ${place.lon}; ${boxes.size} searches")
+                // Larger areas use larger cells, so a search stays at 16 to 100 requests.
+                val radiusM = _ridesRadiusKm.value * 1000.0
+                val cells = kotlin.math.ceil(2 * radiusM / DISCOVERY_CELL_M).toInt().coerceIn(4, 10)
+                val cellM = 2 * radiusM / cells
+                val perCell = if (cellM > 2500.0) DISCOVERY_LIMIT_PER_LARGE_CELL else DISCOVERY_LIMIT_PER_CELL
+                val boxes = Sequences.discoveryBoxes(place.lat, place.lon, radiusM, cellM)
+                AppLog.d(
+                    TAG,
+                    "Photo rides: ${place.name} (${place.detail}) at ${place.lat}, ${place.lon}; " +
+                        "${_ridesRadiusKm.value} km around, ${boxes.size} searches",
+                )
                 _rides.update { it.copy(place = place, step = "Searching Panoramax around ${place.name}…", total = boxes.size) }
                 val provider = PanoramaxProvider(userAgent = USER_AGENT)
                 val found = ConcurrentHashMap<String, StreetImage>()
@@ -431,8 +488,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         async {
                             permits.withPermit {
                                 try {
-                                    val images = provider.search(box, DISCOVERY_LIMIT_PER_CELL)
-                                    if (images.size >= DISCOVERY_LIMIT_PER_CELL) full.incrementAndGet()
+                                    val images = provider.search(box, perCell)
+                                    if (images.size >= perCell) full.incrementAndGet()
                                     for (img in images) found.putIfAbsent(img.id, img)
                                 } catch (e: CancellationException) {
                                     throw e
@@ -467,6 +524,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         "  ${sq.id}: ~${(sq.estimatedLengthM / 1000).fmt(1)} km estimated (≥${(sq.lengthSeenM / 1000).fmt(1)} km seen), " +
                             "${sq.photosSeen} photos, " +
                             "${(sq.panoramaShare * 100).roundToInt()} % 360°, ${sq.firstDate}, ${sq.host}, " +
+                            "${sq.typicalSpeedKmh?.roundToInt() ?: "?"} km/h (${sq.travel.label}), " +
                             "${(sq.distanceFromCentreM / 1000).fmt(1)} km from the centre",
                     )
                 }
@@ -529,7 +587,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun previewSequence(summary: Sequences.Summary) {
         if (_rides.value.building != null || _rides.value.searching) return
         previewJob?.cancel()
-        _rides.update { it.copy(preview = PreviewState(summary), error = null) }
+        _rides.update { it.copy(preview = PreviewState(summary.id, summaryTitle(summary), summary), error = null) }
         previewJob = viewModelScope.launch {
             try {
                 val ordered = loadSequence(summary)
@@ -542,16 +600,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         "${frames.size} slideshow frames; first photo ${run.firstOrNull()?.sdUrl}",
                 )
                 _rides.update {
-                    if (it.preview?.summary?.id != summary.id) it
-                    else it.copy(preview = PreviewState(summary, loading = false, run = run, frames = frames, path = path))
+                    if (it.preview?.key != summary.id) it
+                    else it.copy(preview = it.preview.copy(loading = false, run = run, frames = frames, path = path))
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 AppLog.e(TAG, "Could not load sequence ${summary.id} for a preview", e)
                 _rides.update {
-                    if (it.preview?.summary?.id != summary.id) it
-                    else it.copy(preview = PreviewState(summary, loading = false, error = "Could not load the photos: ${e.message}"))
+                    if (it.preview?.key != summary.id) it
+                    else it.copy(preview = it.preview.copy(loading = false, error = "Could not load the photos: ${e.message}"))
                 }
             }
         }
@@ -611,7 +669,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     "Photo ride from sequence ${summary.id}: ${ordered.size} photos, ${path.size} route points, " +
                         "${elevationAt.size} elevations",
                 )
-                installRoute(gpx, name, photos = ordered)
+                installRoute(gpx, name, photos = ordered, details = { route ->
+                    RideLibrary.Details(
+                        name = name,
+                        source = RideLibrary.SOURCE_PANORAMAX,
+                        lengthM = route.lengthM,
+                        ascentM = route.totalAscentM,
+                        sequenceId = summary.id,
+                        place = placeName,
+                        capturedOn = summary.firstDate,
+                        travel = (Sequences.typicalSpeedKmh(ordered)?.let { Sequences.Travel.of(it) } ?: summary.travel).name,
+                        typicalSpeedKmh = Sequences.typicalSpeedKmh(ordered) ?: summary.typicalSpeedKmh,
+                        panoramaShare = summary.panoramaShare,
+                    )
+                })
                 if (elevationNote != null) _ride.update { it.copy(error = elevationNote) }
                 _rides.update { it.copy(building = null, step = null, preview = null) }
                 _rideReady.update { it + 1 }
@@ -646,6 +717,107 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         return ordered
     }
+
+    // ------------------------------------------------------------------------------ library
+
+    private suspend fun refreshLibrary() {
+        _library.value = withContext(Dispatchers.IO) {
+            runCatching { rideLibrary.list() }.onFailure { AppLog.e(TAG, "Could not read the ride library", it) }.getOrDefault(emptyList())
+        }
+    }
+
+    private fun libraryAction(what: String, action: (RideLibrary) -> Unit) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { action(rideLibrary) }.onFailure { AppLog.e(TAG, "Library: could not $what", it) }
+            }
+            refreshLibrary()
+        }
+    }
+
+    fun setFavorite(entry: RideLibrary.Entry, favorite: Boolean) = libraryAction("change a favourite") { it.setFavorite(entry.id, favorite) }
+
+    fun deleteRide(entry: RideLibrary.Entry) = libraryAction("delete a ride") { it.delete(entry.id) }
+
+    /** Removes all rides from the history except favourites. */
+    fun clearHistory() = libraryAction("clear the history") { it.clearHistory() }
+
+    /** Makes a ride from the library the current route, with its photos, without any download. */
+    fun rideFromLibrary(entry: RideLibrary.Entry) {
+        if (_rides.value.building != null) return
+        _rides.update { it.copy(building = entry.id, step = "Opening the ride…", error = null) }
+        viewModelScope.launch {
+            try {
+                val (gpx, photos) = withContext(Dispatchers.IO) {
+                    val bytes = rideLibrary.gpx(entry.id) ?: error("The ride's route file is missing")
+                    bytes to rideLibrary.photos(entry.id)
+                }
+                installRoute(gpx, entry.details.name, photos = photos)
+                withContext(Dispatchers.IO) { rideLibrary.touch(entry.id, System.currentTimeMillis()) }
+                refreshLibrary()
+                AppLog.d(TAG, "Ride from the library: ${entry.details.name} (${photos?.size ?: 0} photos)")
+                _rides.update { it.copy(building = null, step = null, preview = null) }
+                _rideReady.update { it + 1 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.e(TAG, "Could not open ${entry.id} from the library", e)
+                _rides.update { it.copy(building = null, step = null, error = "Could not open this ride: ${e.message}") }
+            }
+        }
+    }
+
+    /**
+     * Previews a ride from the library. Photo rides show their sequence as before; other routes
+     * show, along the route, the nearest of the photos found for it (if any were).
+     */
+    fun previewFromLibrary(entry: RideLibrary.Entry) {
+        if (_rides.value.building != null || _rides.value.searching) return
+        previewJob?.cancel()
+        _rides.update { it.copy(preview = PreviewState(entry.id, entry.details.name), error = null) }
+        previewJob = viewModelScope.launch {
+            try {
+                val ready = withContext(Dispatchers.IO) {
+                    val bytes = rideLibrary.gpx(entry.id) ?: error("The ride's route file is missing")
+                    val route = Route.fromGpx(bytes, entry.details.name)
+                    val photos = rideLibrary.photos(entry.id).orEmpty()
+                    if (entry.details.sequenceId != null && photos.isNotEmpty()) {
+                        val run = Sequences.longestRun(photos)
+                        Triple(run, Sequences.frames(run, spacingM = PREVIEW_FRAME_SPACING_M), Sequences.ridePath(photos))
+                    } else {
+                        Triple(photos, Sequences.framesAlongRoute(route, photos, PREVIEW_FRAME_SPACING_M), route.pathPoints())
+                    }
+                }
+                val (run, frames, path) = ready
+                _rides.update {
+                    if (it.preview?.key != entry.id) it
+                    else it.copy(preview = it.preview.copy(loading = false, run = run, frames = frames, path = path))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.e(TAG, "Could not preview ${entry.id}", e)
+                _rides.update {
+                    if (it.preview?.key != entry.id) it
+                    else it.copy(preview = it.preview.copy(loading = false, error = "Could not open this ride: ${e.message}"))
+                }
+            }
+        }
+    }
+
+    /** "Ride this" in the preview: a search result is built into a ride, a library ride opened. */
+    fun rideFromPreview() {
+        val preview = _rides.value.preview ?: return
+        val summary = preview.summary
+        if (summary != null) {
+            rideSequence(summary)
+        } else {
+            _library.value.firstOrNull { it.id == preview.key }?.let { rideFromLibrary(it) }
+        }
+    }
+
+    private fun summaryTitle(summary: Sequences.Summary): String =
+        listOfNotNull("Photo ride", summary.firstDate).joinToString(", ")
 
     private fun resetPhotos(key: String?) {
         photoJob?.cancel()
@@ -845,9 +1017,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private const val PHOTO_PARALLEL_REQUESTS = 3
         private const val PHOTO_SEARCH_LIMIT = 1000
         private const val PREVIEW_FRAME_SPACING_M = 30.0
-        private const val DISCOVERY_RADIUS_M = 6000.0
+        private const val KEY_RIDES_RADIUS_KM = "ridesRadiusKm"
+        private const val KEY_ROAD_FILTER = "roadFilter"
+        const val DEFAULT_RIDES_RADIUS_KM = 5
+        val RIDES_RADIUS_CHOICES_KM = listOf(2, 5, 10, 20)
         private const val DISCOVERY_CELL_M = 1500.0
         private const val DISCOVERY_LIMIT_PER_CELL = 40
+        private const val DISCOVERY_LIMIT_PER_LARGE_CELL = 80
         private const val MIN_SEQUENCE_SEEN_M = 300.0
         private const val MAX_SEQUENCES_LISTED = 20
         private const val SEQUENCE_LIMIT = 6000

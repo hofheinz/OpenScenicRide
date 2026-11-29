@@ -44,7 +44,50 @@ object Sequences {
         val startLon: Double,
         /** Distance from the searched place to the nearest photo of the sequence. */
         val distanceFromCentreM: Double,
-    )
+        /** Typical speed while the photos were taken (median between sampled photos); null if unknown. */
+        val typicalSpeedKmh: Double? = null,
+    ) {
+        val travel: Travel get() = Travel.of(typicalSpeedKmh)
+    }
+
+    /**
+     * How a sequence was captured, judged by speed: a hint at the kind of road. Motorway drives
+     * are fast; walks and bike rides keep to small roads and paths.
+     */
+    enum class Travel(val label: String) {
+        FOOT("on foot"),
+        BIKE("by bike"),
+        ROAD("by car"),
+        FAST_ROAD("fast road"),
+        UNKNOWN("speed unknown");
+
+        companion object {
+            const val FOOT_MAX_KMH = 8.0
+            const val BIKE_MAX_KMH = 30.0
+            const val ROAD_MAX_KMH = 85.0
+
+            fun of(kmh: Double?): Travel = when {
+                kmh == null -> UNKNOWN
+                kmh < FOOT_MAX_KMH -> FOOT
+                kmh < BIKE_MAX_KMH -> BIKE
+                kmh < ROAD_MAX_KMH -> ROAD
+                else -> FAST_ROAD
+            }
+        }
+    }
+
+    /** The road-type filters offered in the search. */
+    enum class RoadFilter(val label: String) {
+        ALL("All"),
+        NO_FAST_ROADS("No fast roads"),
+        BIKE_AND_FOOT("Bike & foot");
+
+        fun accepts(travel: Travel): Boolean = when (this) {
+            ALL -> true
+            NO_FAST_ROADS -> travel != Travel.FAST_ROAD
+            BIKE_AND_FOOT -> travel == Travel.FOOT || travel == Travel.BIKE
+        }
+    }
 
     /** A square of [radiusM] around a place, cut into cells of about [cellM], for sampling searches. */
     fun discoveryBoxes(lat: Double, lon: Double, radiusM: Double = 6000.0, cellM: Double = 1500.0): List<GeoBox> {
@@ -79,6 +122,7 @@ object Sequences {
                     startLat = ordered.first().lat,
                     startLon = ordered.first().lon,
                     distanceFromCentreM = photos.minOf { distanceM(centreLat, centreLon, it.lat, it.lon) },
+                    typicalSpeedKmh = typicalSpeedKmh(ordered),
                 )
             }
             .sortedByDescending { it.estimatedLengthM }
@@ -186,6 +230,63 @@ object Sequences {
                 frames.add(Frame(k, cumulative[k], heading))
             }
             nextAt = cumulative[k] + spacingM
+        }
+        return frames
+    }
+
+    /**
+     * Median speed while the photos were taken. Measured over stretches of at least 50 m or
+     * 60 s (photos a few metres apart are too close for GPS and one-second timestamps), as
+     * straight-line distance over time, keeping stretches of 1 s to 15 min and up to 3 km.
+     * Null when fewer than 3 stretches qualify (for example when photos have no capture times).
+     */
+    fun typicalSpeedKmh(ordered: List<StreetImage>): Double? {
+        val speeds = ArrayList<Double>()
+        var anchor: Pair<StreetImage, Long>? = null
+        for (p in ordered) {
+            val t = epochMillis(p.capturedAt) ?: continue
+            val a = anchor
+            if (a == null) {
+                anchor = p to t
+                continue
+            }
+            val dt = (t - a.second) / 1000.0
+            val d = distanceM(a.first.lat, a.first.lon, p.lat, p.lon)
+            if (d >= 50.0 || dt >= 60.0) {
+                if (dt in 1.0..900.0 && d <= 3000.0) speeds.add(d / dt * 3.6)
+                anchor = p to t
+            }
+        }
+        if (speeds.size < 3) return null
+        speeds.sort()
+        return speeds[speeds.size / 2]
+    }
+
+    /**
+     * Slideshow frames along a planned route, for routes not built from one sequence: every
+     * [spacingM] metres, the nearest photo within [PhotoCoverage.MATCH_RADIUS_M], preferring one
+     * that looks the way the route goes. Stretches without photos get no frames.
+     */
+    fun framesAlongRoute(route: Route, photos: List<StreetImage>, spacingM: Double = 30.0): List<Frame> {
+        if (photos.isEmpty()) return emptyList()
+        val frames = ArrayList<Frame>()
+        var d = 0.0
+        while (d <= route.lengthM) {
+            val p = route.at(d)
+            var best = -1
+            var bestScore = Double.MAX_VALUE
+            for ((i, img) in photos.withIndex()) {
+                val dist = distanceM(p.lat, p.lon, img.lat, img.lon)
+                if (dist > PhotoCoverage.MATCH_RADIUS_M) continue
+                // Photos looking the wrong way count as if they were 30 m further away.
+                val score = dist + if (PhotoCoverage.facesForward(img, p.headingDeg)) 0.0 else 30.0
+                if (score < bestScore) {
+                    bestScore = score
+                    best = i
+                }
+            }
+            if (best >= 0 && frames.lastOrNull()?.photoIndex != best) frames.add(Frame(best, d, p.headingDeg))
+            d += spacingM
         }
         return frames
     }

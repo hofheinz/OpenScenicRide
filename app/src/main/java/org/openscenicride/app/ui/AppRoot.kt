@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -93,6 +94,10 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
     }
 
     var screen by rememberSaveable { mutableStateOf(Screen.BIKE) }
+    // Back: from the Rides or Log tab to the Bike tab; only the Bike tab lets back leave the app.
+    // Screens inside a tab (such as the ride preview) register their own handlers later, so
+    // theirs run first.
+    BackHandler(enabled = screen != Screen.BIKE) { screen = Screen.BIKE }
     // When a photo ride has been built, show it on the Bike tab.
     val rideReady by vm.rideReady.collectAsStateWithLifecycle()
     var handledRideReady by rememberSaveable { mutableStateOf(0) }

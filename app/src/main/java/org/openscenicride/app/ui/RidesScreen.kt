@@ -1,33 +1,34 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package org.openscenicride.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -38,26 +39,32 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.openscenicride.app.imagery.Sequences
+import org.openscenicride.app.library.RideLibrary
+import java.text.DateFormat
+import java.util.Date
 import kotlin.math.roundToInt
 
+private enum class RidesView(val title: String) { FIND("Find"), FAVORITES("Favourites"), HISTORY("History") }
 
 /**
- * "Photo rides": find stretches that someone photographed for Panoramax near a place, and ride
- * along one of them, with photos all the way.
+ * "Photo rides": find stretches that someone photographed for Panoramax near a place and ride
+ * along one; or pick a ride from the favourites or the history.
  */
 @Composable
 fun RidesScreen(vm: MainViewModel) {
     val rides by vm.rides.collectAsStateWithLifecycle()
-    var query by rememberSaveable { mutableStateOf("") }
-    val colors = MaterialTheme.colorScheme
-    val busy = rides.searching || rides.building != null
+    val library by vm.library.collectAsStateWithLifecycle()
+    var view by rememberSaveable { mutableStateOf(RidesView.FIND) }
+
+    // Back closes the preview first (registered after the app's own handler, so it comes first).
+    BackHandler(enabled = rides.preview != null) { vm.closePreview() }
 
     rides.preview?.let { preview ->
         PreviewScreen(
             vm,
             preview,
-            detail = rides.details[preview.summary.id],
-            building = rides.building == preview.summary.id,
+            detail = preview.summary?.let { rides.details[it.id] },
+            building = rides.building == preview.key,
             step = rides.step,
             error = rides.error,
         )
@@ -66,77 +73,150 @@ fun RidesScreen(vm: MainViewModel) {
 
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Column(
             modifier = Modifier.widthIn(max = MAX_CONTENT_WIDTH),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Photo rides", style = MaterialTheme.typography.headlineMedium)
-            Text(
-                "Planned routes often have long stretches without street photos. Here you can find roads " +
-                    "that someone photographed for Panoramax, and ride along them with photos all the way.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.onSurfaceVariant,
-            )
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                label = { Text("Place (town, city, village)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Button(onClick = { vm.findPhotoRides(query) }, enabled = !busy && query.isNotBlank()) {
-                Text("Search within 6 km")
-            }
-
-            if (busy) {
-                Text(rides.step ?: "", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                if (rides.searching && rides.total > 0) {
-                    LinearProgressIndicator(
-                        progress = { rides.done.toFloat() / rides.total },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                } else {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                RidesView.entries.forEach { v ->
+                    val count = when (v) {
+                        RidesView.FIND -> null
+                        RidesView.FAVORITES -> library.count { it.favorite }
+                        RidesView.HISTORY -> library.size
+                    }
+                    val label = v.title + (count?.let { " ($it)" } ?: "")
+                    if (v == view) {
+                        Button(onClick = { view = v }) { Text(label) }
+                    } else {
+                        OutlinedButton(onClick = { view = v }) { Text(label) }
+                    }
                 }
             }
-            rides.error?.let { Notice(it, isError = true) }
+            when (view) {
+                RidesView.FIND -> FindRides(vm, rides)
+                RidesView.FAVORITES -> RideList(vm, library.filter { it.favorite }, rides, favoritesView = true)
+                RidesView.HISTORY -> RideList(vm, library, rides, favoritesView = false)
+            }
+        }
+    }
+}
 
-            val place = rides.place
-            if (rides.searched && !busy && rides.sequences.isEmpty() && rides.error == null) {
-                Text(
-                    "No photo sequences of 300 m or more within 6 km of ${place?.name ?: "this place"}.",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
-            if (rides.sequences.isNotEmpty() && place != null) {
-                Text(
-                    "Near ${place.name}${if (place.detail.isNotEmpty()) " (${place.detail})" else ""}, longest first. " +
-                        "Lengths marked “about” are estimates from a sample of photos; exact lengths replace them " +
-                        "as they arrive, and “to ride” is the stretch a ride would follow.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
-                )
-            }
-            for (sequence in rides.sequences) {
-                SequenceCard(
-                    sequence = sequence,
-                    detail = rides.details[sequence.id],
-                    building = rides.building == sequence.id,
-                    enabled = !busy,
-                    onPreview = { vm.previewSequence(sequence) },
-                    onRide = { vm.rideSequence(sequence) },
-                )
-            }
+@Composable
+private fun FindRides(vm: MainViewModel, rides: MainViewModel.PhotoRidesState) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val radiusKm by vm.ridesRadiusKm.collectAsStateWithLifecycle()
+    val roadFilter by vm.roadFilter.collectAsStateWithLifecycle()
+    val colors = MaterialTheme.colorScheme
+    val busy = rides.searching || rides.building != null
 
-            Text(
-                "Photos: Panoramax contributors (mostly CC BY-SA 4.0). Place search: GeoNames via Open-Meteo. " +
-                    "Elevation: Copernicus DEM GLO-90 via Open-Meteo.",
+    Text(
+        "Planned routes often have long stretches without street photos. Here you can find roads " +
+            "that someone photographed for Panoramax, and ride along them with photos all the way.",
+        style = MaterialTheme.typography.bodyMedium,
+        color = colors.onSurfaceVariant,
+    )
+    OutlinedTextField(
+        value = query,
+        onValueChange = { query = it },
+        label = { Text("Place (town, city, village)") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    ChoiceRow(
+        label = "Within",
+        choices = MainViewModel.RIDES_RADIUS_CHOICES_KM,
+        selected = radiusKm,
+        text = { "$it km" },
+        onSelect = vm::setRidesRadius,
+    )
+    ChoiceRow(
+        label = "Roads",
+        choices = Sequences.RoadFilter.entries,
+        selected = roadFilter,
+        text = { it.label },
+        onSelect = vm::setRoadFilter,
+    )
+    Text(
+        "The road type is judged by how fast the photos were taken: fast roads above " +
+            "${Sequences.Travel.ROAD_MAX_KMH.roundToInt()} km/h, bike and foot below ${Sequences.Travel.BIKE_MAX_KMH.roundToInt()} km/h.",
+        style = MaterialTheme.typography.bodySmall,
+        color = colors.onSurfaceVariant,
+    )
+    Button(onClick = { vm.findPhotoRides(query) }, enabled = !busy && query.isNotBlank()) {
+        Text("Search")
+    }
+
+    if (busy) {
+        Text(rides.step ?: "", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        if (rides.searching && rides.total > 0) {
+            LinearProgressIndicator(progress = { rides.done.toFloat() / rides.total }, modifier = Modifier.fillMaxWidth())
+        } else {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
+    }
+    rides.error?.let { Notice(it, isError = true) }
+
+    val place = rides.place
+    val shown = rides.sequences.filter { roadFilter.accepts(it.travel) }
+    if (rides.searched && !busy && rides.error == null) {
+        val hidden = rides.sequences.size - shown.size
+        when {
+            rides.sequences.isEmpty() -> Text(
+                "No photo sequences of 300 m or more near ${place?.name ?: "this place"}. Try a larger area.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            shown.isEmpty() -> Text(
+                "All $hidden sequences found are hidden by the road filter.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            hidden > 0 -> Text(
+                "$hidden more ${if (hidden == 1) "sequence is" else "sequences are"} hidden by the road filter.",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
             )
+        }
+    }
+    if (shown.isNotEmpty() && place != null) {
+        Text(
+            "Near ${place.name}${if (place.detail.isNotEmpty()) " (${place.detail})" else ""}, longest first. " +
+                "Lengths marked “about” are estimates from a sample of photos; exact lengths replace them " +
+                "as they arrive, and “to ride” is the stretch a ride would follow.",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant,
+        )
+    }
+    for (sequence in shown) {
+        SequenceCard(
+            sequence = sequence,
+            detail = rides.details[sequence.id],
+            building = rides.building == sequence.id,
+            enabled = !busy,
+            onPreview = { vm.previewSequence(sequence) },
+            onRide = { vm.rideSequence(sequence) },
+        )
+    }
+
+    Text(
+        "Photos: Panoramax contributors (mostly CC BY-SA 4.0). Place search: GeoNames via Open-Meteo. " +
+            "Elevation: Copernicus DEM GLO-90 via Open-Meteo.",
+        style = MaterialTheme.typography.bodySmall,
+        color = colors.onSurfaceVariant,
+    )
+}
+
+/** A row of mutually exclusive choices, the selected one filled. */
+@Composable
+private fun <T> ChoiceRow(label: String, choices: List<T>, selected: T, text: (T) -> String, onSelect: (T) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.widthIn(min = 56.dp))
+        choices.forEach { c ->
+            if (c == selected) {
+                FilledTonalButton(onClick = { onSelect(c) }) { Text(text(c)) }
+            } else {
+                TextButton(onClick = { onSelect(c) }) { Text(text(c)) }
+            }
         }
     }
 }
@@ -164,6 +244,7 @@ private fun SequenceCard(
         Text(
             listOfNotNull(
                 sequence.firstDate,
+                travelText(sequence.travel, sequence.typicalSpeedKmh),
                 kind,
                 detail?.photoCount?.let { "$it photos" } ?: "${sequence.photosSeen} photos seen",
                 sequence.host,
@@ -179,6 +260,99 @@ private fun SequenceCard(
         }
     }
 }
+
+/** Favourites or history: rides kept on the phone, with what can be done with them. */
+@Composable
+private fun RideList(
+    vm: MainViewModel,
+    entries: List<RideLibrary.Entry>,
+    rides: MainViewModel.PhotoRidesState,
+    favoritesView: Boolean,
+) {
+    val colors = MaterialTheme.colorScheme
+    val totalMb = entries.sumOf { it.sizeBytes } / 1_000_000.0
+    Text(
+        if (favoritesView) {
+            "Rides you marked with a star. They stay until you remove them."
+        } else {
+            "Every route you opened or built, most recent first. The last " +
+                "${RideLibrary.DEFAULT_MAX_HISTORY} are kept, plus all favourites."
+        },
+        style = MaterialTheme.typography.bodyMedium,
+        color = colors.onSurfaceVariant,
+    )
+    if (entries.isEmpty()) {
+        Text(
+            if (favoritesView) "No favourites yet. Mark a ride in the history with “☆ Favourite”." else "No rides yet.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        return
+    }
+    Text(
+        "${entries.size} ${if (entries.size == 1) "ride" else "rides"}, ${String.format("%.1f", totalMb)} MB on this phone " +
+            "(route and photo list; the photos themselves are loaded when needed).",
+        style = MaterialTheme.typography.bodySmall,
+        color = colors.onSurfaceVariant,
+    )
+    rides.error?.let { Notice(it, isError = true) }
+    if (!favoritesView && entries.any { !it.favorite }) {
+        OutlinedButton(onClick = vm::clearHistory) { Text("Clear history (keeps favourites)") }
+    }
+    val busy = rides.building != null
+    for (entry in entries) {
+        RideCard(
+            entry = entry,
+            building = rides.building == entry.id,
+            enabled = !busy,
+            onPreview = { vm.previewFromLibrary(entry) },
+            onRide = { vm.rideFromLibrary(entry) },
+            onFavorite = { vm.setFavorite(entry, !entry.favorite) },
+            onDelete = { vm.deleteRide(entry) },
+        )
+    }
+}
+
+@Composable
+private fun RideCard(
+    entry: RideLibrary.Entry,
+    building: Boolean,
+    enabled: Boolean,
+    onPreview: () -> Unit,
+    onRide: () -> Unit,
+    onFavorite: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val d = entry.details
+    Panel {
+        Text((if (entry.favorite) "★ " else "") + d.name, style = MaterialTheme.typography.titleMedium, maxLines = 2)
+        val travel = d.travel?.let { name -> Sequences.Travel.entries.firstOrNull { it.name == name } }
+        Text(
+            listOfNotNull(
+                "${(d.lengthM / 1000).format(1)} km",
+                "${d.ascentM.roundToInt()} m up",
+                travel?.let { travelText(it, d.typicalSpeedKmh) },
+                if (entry.photoCount > 0) "${entry.photoCount} photos" else "no photos",
+                d.capturedOn?.let { "photos from $it" },
+                "used ${DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(entry.lastUsedAt))}",
+                String.format("%.1f MB", entry.sizeBytes / 1_000_000.0),
+            ).joinToString(" · "),
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedButton(onClick = onPreview, enabled = enabled) { Text("Preview") }
+            Button(onClick = onRide, enabled = enabled) { Text(if (building) "Opening…" else "Ride") }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = onFavorite) { Text(if (entry.favorite) "★ Favourite" else "☆ Favourite") }
+            TextButton(onClick = onDelete, enabled = enabled) { Text("Remove") }
+        }
+    }
+}
+
+private fun travelText(travel: Sequences.Travel, kmh: Double?): String =
+    if (kmh == null) travel.label else "${travel.label}, ~${kmh.roundToInt()} km/h"
 
 /**
  * A look at a sequence before riding it: its photos as a slideshow, and where it goes.
@@ -198,7 +372,7 @@ private fun PreviewScreen(
     // The photo shown. While the slider is dragged, [dragValue] follows the finger and only the
     // position and map follow it; the photo catches up when the finger rests or lets go, so a
     // drag does not fire off (and show) dozens of half-loaded photos in turn.
-    var frameIndex by rememberSaveable(preview.summary.id) { mutableStateOf(0) }
+    var frameIndex by rememberSaveable(preview.key) { mutableStateOf(0) }
     var dragValue by remember { mutableStateOf<Float?>(null) }
     var playing by remember { mutableStateOf(false) }
 
@@ -218,8 +392,9 @@ private fun PreviewScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = vm::closePreview) { Text("‹ Back") }
                 Text(
-                    "${lengthLabel(detail, preview.summary)} · ${preview.summary.firstDate ?: ""}",
+                    preview.summary?.let { "${lengthLabel(detail, it)} · ${it.firstDate ?: ""}" } ?: preview.title,
                     style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -231,7 +406,15 @@ private fun PreviewScreen(
                     Text("Loading the photos of this sequence…", style = MaterialTheme.typography.bodyMedium)
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
-                frames.isEmpty() -> Text("This sequence has no photos to show.", style = MaterialTheme.typography.bodyMedium)
+                frames.isEmpty() -> Text(
+                    if (preview.summary != null) {
+                        "This sequence has no photos to show."
+                    } else {
+                        "No photos are known along this ride. For a route from a GPX file, run “Check street photos” " +
+                            "on the Bike tab first."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
                 else -> {
                     val frame = frames[shownIndex]
                     StreetPhoto(vm.photoLoader, preview.run[frame.photoIndex], frame.headingDeg, modifier)
@@ -282,9 +465,9 @@ private fun PreviewScreen(
             }
         }
         val map: @Composable (Modifier) -> Unit = { modifier ->
-            if (ready) {
-                val p = preview.run[frames[pointerIndex].photoIndex]
-                RouteMap(path = preview.path, position = p.lat to p.lon, modifier = modifier.clip(RoundedCornerShape(16.dp)))
+            if (!preview.loading && preview.path.size >= 2) {
+                val p = if (ready) preview.run[frames[pointerIndex].photoIndex].let { it.lat to it.lon } else null
+                RouteMap(path = preview.path, position = p, modifier = modifier.clip(RoundedCornerShape(16.dp)))
             }
         }
         val actions: @Composable () -> Unit = {
@@ -293,7 +476,7 @@ private fun PreviewScreen(
                 Text(step, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
             Button(
-                onClick = { vm.rideSequence(preview.summary) },
+                onClick = vm::rideFromPreview,
                 enabled = !building && !preview.loading && preview.error == null,
                 modifier = Modifier.fillMaxWidth(),
             ) {

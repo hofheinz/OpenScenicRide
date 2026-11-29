@@ -16,7 +16,9 @@ Dillenburg), so v0.3 build 5 added *photo rides*: find Panoramax sequences near 
 ride along one (section 5c). Build 6 fixed elevation errors (HTTP 429) and added a preview
 (slideshow and map) and maps (section 5d); tested: works well. Build 7 fixes the preview slider,
 gives the ride list real lengths (they were lower bounds off by up to 50×), and makes the app
-run on Android 8+ and on tablets in landscape (section 5e). Its first test is pending.
+run on Android 8+ and on tablets in landscape (section 5e); tested OK on the phone. Build 8 adds
+the back button behaviour, a road-type filter and search radius for photo rides, and a ride
+library (history and favourites, section 5f). Its first test is pending.
 
 ## 1. Goal
 
@@ -251,6 +253,15 @@ the way, from one camera, in one light. It complements planned routes; it does n
   dragged, only the position text and the map dot follow the finger; the photo follows once the
   finger rests for 300 ms or lets go. (Build 6 loaded a photo for every position passed while
   dragging and showed whichever finished, which looked unrelated to the position.)
+- Search area (build 8): 2, 5, 10 or 20 km around the place (remembered). The grid has 4 to 10
+  cells a side (16 to 100 searches), cells of 1.5 km or more; cells over 2.5 km sample 80
+  photos instead of 40.
+- Road type (build 8): Panoramax has no road class, and most sequences are cars on main roads.
+  The app judges a sequence by its typical capture speed (`Sequences.typicalSpeedKmh`: median
+  over stretches of ≥ 50 m or ≥ 60 s, from capture times and positions): on foot < 8 km/h, by
+  bike < 30, by car < 85, fast road above. Filters: All, No fast roads, Bike & foot (the last
+  hides sequences without usable times). Shown on each card; logged. Cheap and keyless, but
+  only a proxy: a car on a scenic country road at 70 km/h counts as "by car".
 - Lengths in the list (build 7): the search sample is sparse (40 photos per 1.5 km cell), so
   build 5–6's "length seen" (only gaps ≤ 300 m counted) was often 50× too short. Now the list
   shows, best first: the length of the stretch a ride would follow (known once the sequence
@@ -303,6 +314,28 @@ the way, from one camera, in one light. It complements planned routes; it does n
 - **CPUs:** native libraries (MapLibre) for arm64-v8a, armeabi-v7a and x86_64 (Chromebooks,
   emulators).
 
+## 5f. Ride library: history and favourites (build 8)
+
+- `library/RideLibrary.kt` (unit-tested), files under the app's `files/library/<id>/`:
+  `route.gpx`, `photos.json` (the photo list in the coverage cache format), `ride.json`
+  (name, source file/panoramax, length, climb, sequence id, place, capture date, travel class
+  and speed, 360° share, photo count, created, last used, favourite). The id is the GPX's
+  CRC32 and size, the same as the route key, so opening the same GPX twice keeps one entry.
+- Every route opened from a file or built from a sequence is recorded; opening a ride from the
+  library only updates "last used". The coverage check also stores its photo list with the ride.
+  History keeps the 30 most recently used non-favourites; favourites stay until removed. A ride
+  takes a few kB (GPX) to a few MB (photo list of a long sequence); the photos themselves stay in
+  the shared photo cache (`cache/photos`, ~300 MB, least recently used first).
+- Rides tab: Find / Favourites / History. Each ride has Preview, Ride, ☆ Favourite and Remove;
+  the history has "Clear history (keeps favourites)". Preview of a photo ride shows its sequence;
+  preview of a GPX route shows, every 30 m, the nearest photo found for it (if any were found).
+- Not yet: keeping a favourite's photos offline. Full `sd` photos every 30 m take ~150 MB for
+  11 km; pre-cut forward views (~40 kB each) would take ~15 MB. Natural to add with the ride
+  player, which defines what it needs.
+- Back button (build 8): closes the preview; from the Rides or Log tab goes to the Bike tab;
+  only on the Bike tab does it leave the app (`BackHandler` in AppRoot and RidesScreen; the
+  inner one is registered later and runs first).
+
 ## 6. Code map
 
 ```
@@ -329,6 +362,7 @@ app/src/main/java/org/openscenicride/app/
     PhotoCoverage.kt           Search boxes along a route, coverage analysis, cache file
     Sequences.kt               Photo rides: discovery grid, ordering, ride path (unit-tested)
   geo/OpenMeteo.kt             Place search and elevations (unit-tested parsing)
+  library/RideLibrary.kt       Ride history and favourites as files (unit-tested)
   route/GpxWriter.kt           Writes the GPX of a photo ride
   util/Json.kt, util/Http.kt   Small JSON reader/writer (unit-tested); HTTPS GET
   log/                         AppLog (in-app log), LogExport (share file / copy)
@@ -392,6 +426,13 @@ quiet overlay of 3–4 figures.
 - Answered: the EB 900 has only the Domyos service (FTMS advertised, not offered); 15 levels;
   resistance commands work within ~1.5 s; the console has no watt display; hand-grip heart rate
   arrives in byte 18; the console shows a Bluetooth "B" while connected.
+- Other keyless photo sources: KartaView (Grab; CC BY-SA; app still updated in 2026). Its old
+  1.0 API is said to work without a key (third-party notes, unverified): POST form
+  `https://api.openstreetcam.org/1.0/list/nearby-photos/` (`lat`, `lng`, `radius`) and
+  `/1.0/sequence/photo-list/` (`sequenceId`), photo fields being storage paths to prefix with
+  `https://api.openstreetcam.org/`; the 2.0 API wants authentication. Mostly phone photos from
+  cars. Mapillary needs a developer token (owner declined). Wikimedia Commons has geotagged
+  photos but no sequences.
 - What puts the console into its start state (byte 22 = `06`), and does it leave it by itself
   when pedalling resumes? Build 3 logs both transitions.
 - Does a short stop still lose the resistance with build 3 (it should be restored within ~4 s)?
@@ -407,7 +448,19 @@ use. Before distributing the app publicly, create a private key, store it as a G
 secret, and change `app/build.gradle.kts` to read it from there. Changing the key means
 uninstalling the old app once.
 
-## 10. Test checklist (v0.3, build 7: tablets, older Android, lengths, slider)
+## 10. Test checklist (v0.3, build 8: back button, road filter, radius, library)
+
+1. Back button: in a preview it closes the preview; on the Rides or Log tab it goes to the Bike
+   tab; on the Bike tab it leaves the app.
+2. Rides → Find: pick a radius and a road filter, search. Cards show "by car, ~60 km/h" and the
+   like; the filter hides fast roads or keeps bike and foot only. Changing the filter needs no
+   new search.
+3. Ride a sequence, then open History: it is there; Preview and Ride work without downloads
+   (photos come from the cache); ☆ makes it a favourite; Remove and Clear history work.
+4. Open a GPX file, run "Check street photos", then preview it from History: photos along it.
+5. Send a log.
+
+## 10a. Earlier checklist (v0.3, build 7: tablets, older Android, lengths, slider)
 
 1. Phone, Rides tab: search a place. Lengths show "about …" first; some may turn into exact
    lengths within seconds (if the catalogue provides them). Open a preview: the title then says
