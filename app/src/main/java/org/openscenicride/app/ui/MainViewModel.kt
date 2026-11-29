@@ -30,6 +30,7 @@ import org.openscenicride.app.ble.BikeScanner
 import org.openscenicride.app.geo.OpenMeteo
 import org.openscenicride.app.imagery.PanoramaxProvider
 import org.openscenicride.app.imagery.PhotoCoverage
+import org.openscenicride.app.imagery.PhotoLoader
 import org.openscenicride.app.imagery.Sequences
 import org.openscenicride.app.imagery.StreetImage
 import org.openscenicride.app.log.AppLog
@@ -127,7 +128,28 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         /** Id of the sequence being turned into a route, if any. */
         val building: String? = null,
         val error: String? = null,
+        /** The sequence being previewed (slideshow and map), if any. */
+        val preview: PreviewState? = null,
     )
+
+    /** A sequence loaded for a look before riding it. */
+    data class PreviewState(
+        val summary: Sequences.Summary,
+        val loading: Boolean = true,
+        /** The photos of the stretch that would be ridden, in order. */
+        val run: List<StreetImage> = emptyList(),
+        val frames: List<Sequences.Frame> = emptyList(),
+        val path: List<Pair<Double, Double>> = emptyList(),
+        val error: String? = null,
+    )
+
+    /** Downloads and caches street photos; shared by the preview and (soon) the ride player. */
+    private val photoLoaderLazy = lazy { PhotoLoader(getApplication(), USER_AGENT) }
+    val photoLoader: PhotoLoader by photoLoaderLazy
+
+    /** The last sequence loaded, so "Ride this" after a preview does not download it again. */
+    private var loadedSequence: Pair<String, List<StreetImage>>? = null
+    private var previewJob: Job? = null
 
     private val _rides = MutableStateFlow(PhotoRidesState())
     val rides: StateFlow<PhotoRidesState> = _rides.asStateFlow()
@@ -135,8 +157,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Goes up by one whenever a photo ride is ready, so the UI can switch to the Bike tab. */
     private val _rideReady = MutableStateFlow(0)
     val rideReady: StateFlow<Int> = _rideReady.asStateFlow()
-
-    val lastRidesPlace: String get() = prefs.getString(KEY_RIDES_PLACE, null) ?: "Haiger"
 
     /** Kept for the photo player (milestone 3); also cached on disk next to the route. */
     private var routeImages: List<StreetImage> = emptyList()
@@ -381,7 +401,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun findPhotoRides(query: String) {
         val q = query.trim()
         if (q.isEmpty() || _rides.value.searching || _rides.value.building != null) return
-        prefs.edit().putString(KEY_RIDES_PLACE, q).apply()
         viewModelScope.launch {
             _rides.value = PhotoRidesState(searching = true, step = "Looking up “$q”…")
             try {
@@ -452,25 +471,79 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Loads a sequence for a look: photos along the stretch that would be ridden, and a map. */
+    fun previewSequence(summary: Sequences.Summary) {
+        if (_rides.value.building != null || _rides.value.searching) return
+        previewJob?.cancel()
+        _rides.update { it.copy(preview = PreviewState(summary), error = null) }
+        previewJob = viewModelScope.launch {
+            try {
+                val ordered = loadSequence(summary)
+                val run = Sequences.longestRun(ordered)
+                val frames = withContext(Dispatchers.Default) { Sequences.frames(run, spacingM = PREVIEW_FRAME_SPACING_M) }
+                val path = Sequences.ridePath(ordered)
+                AppLog.d(
+                    TAG,
+                    "Preview of ${summary.id}: ${ordered.size} photos, ride stretch ${run.size} photos, " +
+                        "${frames.size} slideshow frames; first photo ${run.firstOrNull()?.sdUrl}",
+                )
+                _rides.update {
+                    if (it.preview?.summary?.id != summary.id) it
+                    else it.copy(preview = PreviewState(summary, loading = false, run = run, frames = frames, path = path))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.e(TAG, "Could not load sequence ${summary.id} for a preview", e)
+                _rides.update {
+                    if (it.preview?.summary?.id != summary.id) it
+                    else it.copy(preview = PreviewState(summary, loading = false, error = "Could not load the photos: ${e.message}"))
+                }
+            }
+        }
+    }
+
+    fun closePreview() {
+        previewJob?.cancel()
+        _rides.update { it.copy(preview = null) }
+    }
+
     /**
-     * Turns a sequence into the current route: loads all its photos, puts them in order, takes
-     * the longest stretch without gaps, adds elevations from Open-Meteo and writes it as GPX.
+     * Turns a sequence into the current route: loads all its photos (or reuses the preview's),
+     * puts them in order, takes the longest stretch without gaps, adds elevations from
+     * Open-Meteo and writes it as GPX. If the elevation service fails, the ride is flat.
      */
     fun rideSequence(summary: Sequences.Summary) {
         if (_rides.value.building != null || _rides.value.searching) return
         _rides.update { it.copy(building = summary.id, step = "Loading the photos of this sequence…", error = null) }
         viewModelScope.launch {
             try {
-                val photos = withContext(Dispatchers.IO) {
-                    PanoramaxProvider(userAgent = USER_AGENT).sequence(summary.id, SEQUENCE_LIMIT)
-                }
-                if (photos.size >= SEQUENCE_LIMIT) AppLog.w(TAG, "Sequence ${summary.id} has $SEQUENCE_LIMIT photos or more; using the first ones")
-                val ordered = withContext(Dispatchers.Default) { Sequences.order(photos) }
+                val ordered = loadSequence(summary)
                 val path = Sequences.ridePath(ordered)
                 if (path.size < 2) error("This sequence has too few photos in a row to ride along")
-                _rides.update { it.copy(step = "Fetching elevations for ${path.size} points…") }
-                val elevations = withContext(Dispatchers.IO) { OpenMeteo(USER_AGENT).elevations(path) }
-                val points = path.mapIndexed { i, (lat, lon) -> GeoPoint(lat, lon, elevations[i]) }
+
+                // The elevation model has 90 m cells; ask for a point every 90 m and let the
+                // route interpolate the rest. 11 km is then ~125 points (2 requests), not ~730.
+                val sampled = OpenMeteo.sampleForElevation(path)
+                _rides.update { it.copy(step = "Fetching elevations (${sampled.size} points)…") }
+                var elevationNote: String? = null
+                val elevationAt = HashMap<Int, Double>()
+                try {
+                    val values = withContext(Dispatchers.IO) {
+                        OpenMeteo(USER_AGENT).elevations(sampled.map { path[it] }) { seconds ->
+                            AppLog.w(TAG, "Elevation service busy; waiting $seconds s")
+                            _rides.update { it.copy(step = "The elevation service is busy; trying again in $seconds s…") }
+                        }
+                    }
+                    sampled.forEachIndexed { k, i -> values[k]?.let { elevationAt[i] = it } }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLog.e(TAG, "No elevations for this ride; it will be flat", e)
+                    elevationNote = "The elevation service did not answer (${e.message}), so this ride is flat. " +
+                        "Build it again later to get its hills."
+                }
+                val points = path.mapIndexed { i, (lat, lon) -> GeoPoint(lat, lon, elevationAt[i]) }
                 val placeName = _rides.value.place?.name
                 val name = listOfNotNull(
                     "Photo ride" + (placeName?.let { " near $it" } ?: ""),
@@ -479,9 +552,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val description = "Along Panoramax sequence ${summary.id} (photos by Panoramax contributors, " +
                     "mostly CC BY-SA 4.0). ${OpenMeteo.ELEVATION_CREDIT}."
                 val gpx = GpxWriter.write(name, description, points).toByteArray()
-                AppLog.d(TAG, "Photo ride from sequence ${summary.id}: ${photos.size} photos, ${path.size} route points")
+                AppLog.d(
+                    TAG,
+                    "Photo ride from sequence ${summary.id}: ${ordered.size} photos, ${path.size} route points, " +
+                        "${elevationAt.size} elevations",
+                )
                 installRoute(gpx, name, photos = ordered)
-                _rides.update { it.copy(building = null, step = null) }
+                if (elevationNote != null) _ride.update { it.copy(error = elevationNote) }
+                _rides.update { it.copy(building = null, step = null, preview = null) }
                 _rideReady.update { it + 1 }
             } catch (e: CancellationException) {
                 throw e
@@ -490,6 +568,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 _rides.update { it.copy(building = null, step = null, error = "Could not build this ride: ${e.message}") }
             }
         }
+    }
+
+    /** All photos of a sequence, in order; reused when the same sequence was loaded last. */
+    private suspend fun loadSequence(summary: Sequences.Summary): List<StreetImage> {
+        loadedSequence?.let { (id, photos) -> if (id == summary.id) return photos }
+        val photos = withContext(Dispatchers.IO) {
+            PanoramaxProvider(userAgent = USER_AGENT).sequence(summary.id, SEQUENCE_LIMIT)
+        }
+        if (photos.size >= SEQUENCE_LIMIT) AppLog.w(TAG, "Sequence ${summary.id} has $SEQUENCE_LIMIT photos or more; using the first ones")
+        val ordered = withContext(Dispatchers.Default) { Sequences.order(photos) }
+        AppLog.d(
+            TAG,
+            "Loaded sequence ${summary.id}: ${photos.size} photos, ordered by " +
+                (if (photos.isNotEmpty() && photos.all { it.rank != null }) "rank" else "capture time") +
+                ", ${(Sequences.pathLength(ordered) / 1000).fmt(1)} km",
+        )
+        loadedSequence = summary.id to ordered
+        return ordered
     }
 
     private fun resetPhotos(key: String?) {
@@ -670,6 +766,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             ?: BikeConnection.Protocol.AUTO
 
     override fun onCleared() {
+        if (photoLoaderLazy.isInitialized()) photoLoader.close()
         scanner.stop()
         connection.shutdown()
     }
@@ -688,7 +785,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private const val PROGRESS_SAVE_INTERVAL_MS = 10_000L
         private const val PHOTO_PARALLEL_REQUESTS = 3
         private const val PHOTO_SEARCH_LIMIT = 1000
-        private const val KEY_RIDES_PLACE = "ridesPlace"
+        private const val PREVIEW_FRAME_SPACING_M = 30.0
         private const val DISCOVERY_RADIUS_M = 6000.0
         private const val DISCOVERY_CELL_M = 1500.0
         private const val DISCOVERY_LIMIT_PER_CELL = 40

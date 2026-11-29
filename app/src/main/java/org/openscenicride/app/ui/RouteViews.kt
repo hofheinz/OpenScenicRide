@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -18,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
@@ -68,6 +70,14 @@ internal fun RoutePanel(
                     "${route.totalAscentM.format(0)} m of climbing",
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant,
+            )
+            val mapPath = remember(route) { route.pathPoints() }
+            val here = route.at(ride.progressM)
+            RouteMap(
+                path = mapPath,
+                position = here.lat to here.lon,
+                modifier = Modifier.fillMaxWidth().height(170.dp).clip(RoundedCornerShape(16.dp)),
+                interactive = false,
             )
             ElevationProfile(route, ride.progressM, Modifier.fillMaxWidth().height(120.dp))
             photos.report?.let { CoverageStrip(it, Modifier.fillMaxWidth().height(8.dp)) }

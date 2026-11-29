@@ -12,8 +12,11 @@ Last updated: 29 November 2026. Milestone 1 tested on the bike (build 1). v0.2 t
 (the beep-and-reset loop of build 2 is explained in section 4). Milestone 3 has started with
 v0.3: a Panoramax photo-coverage check along the route (section 5b). On the Haiger–Herborn
 route it found photos facing forward along only 17 % (nearly all between km 8 and 10, around
-Dillenburg), so v0.3 build 5 adds *photo rides*: find Panoramax sequences near a place and
-ride along one (section 5c). Its first test is pending.
+Dillenburg), so v0.3 build 5 added *photo rides*: find Panoramax sequences near a place and
+ride along one (section 5c). Tested: two ~11 km 360° sequences found near Haiger; building a
+ride often failed with HTTP 429 from Open-Meteo (too many elevation points). Build 6 fixes that
+and adds a preview (slideshow and map) before riding, maps (section 5d), and an empty place
+field. Its first test is pending.
 
 ## 1. Goal
 
@@ -54,8 +57,9 @@ the owner's bike but is a bridge and clunky to set up, which is why this app exi
   Mapillary (which needs a client token) is out for now; the provider interface keeps the door
   open. Image quality and smooth integration matter more than coverage. Imagery sources must be
   pluggable. **No Google API key**; the app must work without one.
-- **Test routes:** the owner lives near Haiger (35708, Hesse). `samples/haiger-herborn.gpx`
-  (14.6 km along the Dill valley, planned with BRouter-Web) is the reference real route. If
+- **Test routes:** `samples/haiger-herborn.gpx` (14.6 km along the Dill valley in Hesse,
+  planned with BRouter-Web) is the reference real route. Do not record personal details about
+  the owner (such as where they live) in this public repository. If
   Panoramax has too little there, the fallback is a route in Zurich. Result (build 4): forward
   coverage 17 %, 140 photos within 20 m (4 of them 360°), 2024–2025, all CC BY-SA 4.0 on
   panoramax.openstreetmap.fr. Zurich is unlikely to be better: the Swiss OSM association has
@@ -78,6 +82,7 @@ the owner's bike but is a bridge and clunky to set up, which is why this app exi
 | Versioning | `versionCode` = GitHub Actions run number | Every CI build installs over the last |
 | Signing | Shared development key committed at `app/signing/dev.keystore` (password `openscenicride`) | CI builds install over each other without setup. See section 9 |
 | Package | `org.openscenicride.app` | Rename before any store release if wanted |
+| Maps | MapLibre Native Android 11.8.0 (`org.maplibre.gl:android-sdk`), OpenFreeMap "liberty" style | No key; 11.8.0 (Jan 2025) matches this toolchain, 13.x targets newer tooling. Native code limited to arm64-v8a and armeabi-v7a |
 
 Planned for later milestones (to be verified when implemented): MapLibre Native for maps with
 OpenFreeMap vector tiles (no key), BRouter for cycling routes with elevation (public server
@@ -222,7 +227,7 @@ Panoramax *sequence* (one drive, ride or walk, photographed in order), so there 
 the way, from one camera, in one light. It complements planned routes; it does not replace them.
 
 - Place search: Open-Meteo geocoding (`geocoding-api.open-meteo.com/v1/search?name=…`, GeoNames
-  data, no key).
+  data, no key). The place field starts empty (owner's wish) and is not remembered.
 - Discovery: a 12 km square around the place, cut into 1.5 km cells (64 searches, 3 at a time,
   at most 40 photos each, so a sample). Photos are grouped by `collection` (the sequence),
   ordered, and summarised: length seen (a lower bound), photos seen, 360° share, date, host,
@@ -231,14 +236,39 @@ the way, from one camera, in one light. It complements planned routes; it does n
   web viewer uses). Photos are ordered by `geovisio:rank_in_collection` when present, otherwise
   by capture time, with photos of the same second chained by nearest distance. The longest run
   without a gap over 300 m is thinned to points ≥ 15 m apart. Elevations come from Open-Meteo
-  (`api.open-meteo.com/v1/elevation`, Copernicus DEM GLO-90, 100 points per request). The result
-  is written as GPX (`route/GpxWriter.kt`, with credits in `<desc>`) and installed like an opened
-  file; the sequence's photos become the route's cached photo list, so coverage is near 100 %.
+  (`api.open-meteo.com/v1/elevation`, Copernicus DEM GLO-90, 100 points per request), for one
+  point every 90 m only (the model's cell size; `OpenMeteo.sampleForElevation`), the route
+  interpolating the rest. Build 5 asked for every 15 m (~730 points for 11 km) and often got
+  HTTP 429: Open-Meteo's free tier counts each point against a per-minute limit. On 429 or 5xx
+  the app waits (Retry-After, else 5, 15, 30 s) and retries; if it still fails, the ride is
+  built flat with a notice instead of failing. The result is written as GPX
+  (`route/GpxWriter.kt`, with credits in `<desc>`) and installed like an opened file; the
+  sequence's photos become the route's cached photo list, so coverage is near 100 %.
+- Preview: "Preview" on a sequence loads it (the same load is reused by "Ride this") and shows
+  a slideshow, a photo every ~30 m along the stretch to be ridden, with play/pause, a slider,
+  the photo credit, and a map with the stretch and the current photo.
 - Credits shown on the Rides tab: Panoramax contributors (mostly CC BY-SA 4.0), GeoNames via
   Open-Meteo, Copernicus DEM via Open-Meteo. The photo player must show the photo credit too.
 - Unverified until the first test: whether search answers carry `geovisio:rank_in_collection`,
   how the catalogue orders results inside a cell (affects which sequences the sample sees), and
   how large typical sequence answers are (each photo is ~2–3 KB of JSON).
+
+## 5d. Showing photos and maps
+
+- `imagery/PhotoLoader.kt`: downloads photos (`sd` size; 2048 px wide for 360°), keeps decoded
+  bitmaps (RGB_565, 64 MB LRU) in memory and the files on disk (`cache/photos`, trimmed to
+  ~300 MB), and merges duplicate requests. Logs the first 5 failures.
+- `imagery/PanoramaCrop.kt` (unit-tested): a 360° photo is equirectangular, its centre looking
+  along `view:azimuth`; the app cuts a 100°-wide window centred on the direction of travel,
+  slightly below the horizon, wrapping around the image edge when needed. Flat photos are
+  centre-cropped to fill. The direction of travel comes from the photo positions ~20 m ahead
+  (`Sequences.frames`). *Unverified:* that Panoramax's azimuth of a 360° photo really is the
+  direction of its centre; if previews look sideways or backwards, that is the place to look.
+- `ui/PhotoView.kt`: `StreetPhoto` (crop, 450 ms crossfade) and `photoCredit` (producer,
+  licence, Panoramax host, date), to be reused by the ride player.
+- `ui/RouteMap.kt`: MapLibre `MapView` in Compose, lifecycle forwarded and destroyed on dispose;
+  a route line and a position dot from GeoJSON strings; camera fitted to the route. Used in the
+  preview (interactive) and in the route panel (still, so it does not steal scrolling).
 
 ## 6. Code map
 
@@ -269,8 +299,11 @@ app/src/main/java/org/openscenicride/app/
   route/GpxWriter.kt           Writes the GPX of a photo ride
   util/Json.kt, util/Http.kt   Small JSON reader/writer (unit-tested); HTTPS GET
   log/                         AppLog (in-app log), LogExport (share file / copy)
+  imagery/PhotoLoader.kt       Photo download, memory and disk cache
+  imagery/PanoramaCrop.kt      Which part of a photo to show (unit-tested)
   ui/                          MainViewModel, AppRoot, BikeScreens, RouteViews (route panel,
-                               elevation profile, photo coverage), RidesScreen, LogScreen, theme/
+                               map, elevation profile, photo coverage), RidesScreen (search,
+                               preview), PhotoView, RouteMap, LogScreen, theme/
 samples/
   test-hills.gpx               Synthetic 8 km course with known grades (not a real road; it
                                starts at 0° N 0° E), used by RouteTest and for bike tests
@@ -307,7 +340,10 @@ quiet overlay of 3–4 figures.
    grade", and the route panel says so when it is off.
 3. **Street-level photos (v0.3, current).** *Done:* `ImageryProvider` interface; Panoramax
    provider; coverage check along the route with log summary and cached photo list (tested:
-   works; Haiger–Herborn has little coverage). *Done, pending test:* photo rides (section 5c).
+   works; Haiger–Herborn has little coverage); photo rides (tested in build 5, fixed in build 6).
+   *Done, pending test:* preview slideshow, maps, photo loading and 360° cropping (section 5d).
+   *Next:* the ride player itself: full-screen photo driven by route progress, prefetching
+   ahead, figures overlaid; map fallback where there are no photos.
    *Next:* prefetch and cache images along the route; choose the image by position and
    heading (360° panoramas cropped to the direction of travel); smooth crossfade/zoom player;
    map fallback where there is no coverage; attribution and licence display. Mapillary is
@@ -338,16 +374,19 @@ use. Before distributing the app publicly, create a private key, store it as a G
 secret, and change `app/build.gradle.kts` to read it from there. Changing the key means
 uninstalling the old app once.
 
-## 10. Test checklist (v0.3, photo rides)
+## 10. Test checklist (v0.3, build 6: preview and maps)
 
-1. Install the latest build. Open the new **Rides** tab; "Haiger" is filled in. Tap "Search
-   within 6 km" (64 searches).
-2. Look at the list: how many sequences, how long, 360° or flat? Try "Zürich" too, and any
-   place you know has photos.
-3. Pick a long one and tap "Ride this". The app loads the sequence, fetches elevations and
-   switches to the Bike tab with the new route; its photo strip should be almost all green.
-4. Log tab → Share log and send it to Claude (it lists the sequences found and what the
-   ride was built from).
+1. Rides tab: enter a place, search, tap **Preview** on a long sequence. Check: photos appear,
+   360° photos face the way the sequence goes (not sideways or backwards), Play moves along,
+   the map shows the stretch and a dot at the current photo.
+2. Tap **Ride this** (from the preview or the list). It should no longer fail with HTTP 429;
+   if the elevation service is busy, the ride is built flat with a notice.
+3. Bike tab: the route panel now has a small map with your position.
+4. Log tab → Share log and send it to Claude.
+
+## 10a. Earlier checklist (v0.3, build 5: photo rides, done)
+
+Search the Rides tab near a place; "Ride this" on a long sequence; send the log.
 
 ## 10a. Earlier checklist (v0.3, coverage check, done)
 
@@ -390,7 +429,10 @@ uninstalling the old app once.
 - After pushing, Claude can follow the CI run through the GitHub API (the repository is public)
   and fix a failed build in the same session, if the failure is visible from there.
 - Claude's sandbox has no Android SDK and cannot reach Google's Maven repository, so it cannot
-  run Gradle. What it can do: compile the pure-Kotlin code and unit tests with `kotlinc` and run
-  the tests with a minimal JUnit stand-in, and type-check the non-UI Android code (BLE, view
-  model) against signature-only stubs. Compose UI code is only reviewed by eye; CI is the first
-  real compile, so a CI failure log is the expected feedback for UI changes.
+  run Gradle. What it can do: compile the pure-Kotlin code and unit tests with `kotlinc` (from
+  the JetBrains GitHub release) and run the tests with a minimal JUnit stand-in; and type-check
+  the Android code against the real `android.jar` (API 35, from the GitHub repository
+  Sable/android-platforms) and the real MapLibre classes (AAR from the maplibre-native GitHub
+  release), with hand-written signature stubs only for Compose, AndroidX and coroutines. CI is
+  the first real build. Claude cannot read CI logs (they are served from a host its sandbox
+  cannot reach), only which step failed, so a failed build needs the error text from the owner.

@@ -20,6 +20,11 @@ android {
         targetSdk = 35
         versionCode = ciBuildNumber ?: 1
         versionName = "0.3.${ciBuildNumber ?: 0}"
+
+        // MapLibre ships native code for every CPU type; phones are ARM, so keep only those.
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
     }
 
     // One shared key for local and CI builds so updates install over each other.
@@ -78,6 +83,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    // Maps: MapLibre Native with OpenFreeMap tiles (no key). 11.8.0 matches this toolchain.
+    implementation("org.maplibre.gl:android-sdk:11.8.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
 
     testImplementation("junit:junit:4.13.2")

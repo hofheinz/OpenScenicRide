@@ -102,13 +102,11 @@ object Sequences {
         return out
     }
 
-    /**
-     * The path to ride along ordered photos: the longest stretch without a gap over [MAX_GAP_M],
-     * thinned to points at least [spacingM] apart (GPS jitter between close photos is dropped).
-     */
-    fun ridePath(ordered: List<StreetImage>, spacingM: Double = 15.0): List<Pair<Double, Double>> {
+    /** The longest stretch of ordered photos without a gap over [MAX_GAP_M]. */
+    fun longestRun(ordered: List<StreetImage>): List<StreetImage> {
         if (ordered.isEmpty()) return emptyList()
-        var best = 0 until 0
+        var bestStart = 0
+        var bestEnd = 1
         var bestLength = -1.0
         var start = 0
         var length = 0.0
@@ -117,7 +115,8 @@ object Sequences {
             if (gap > MAX_GAP_M) {
                 if (length > bestLength) {
                     bestLength = length
-                    best = start until k
+                    bestStart = start
+                    bestEnd = k
                 }
                 start = k
                 length = 0.0
@@ -125,7 +124,16 @@ object Sequences {
                 length += gap
             }
         }
-        val run = ordered.subList(best.first, best.last + 1)
+        return ordered.subList(bestStart, bestEnd)
+    }
+
+    /**
+     * The path to ride along ordered photos: the longest stretch without a gap over [MAX_GAP_M],
+     * thinned to points at least [spacingM] apart (GPS jitter between close photos is dropped).
+     */
+    fun ridePath(ordered: List<StreetImage>, spacingM: Double = 15.0): List<Pair<Double, Double>> {
+        val run = longestRun(ordered)
+        if (run.isEmpty()) return emptyList()
         val path = ArrayList<Pair<Double, Double>>()
         for (p in run) {
             val last = path.lastOrNull()
@@ -135,6 +143,39 @@ object Sequences {
         val last = path.last()
         if (distanceM(last.first, last.second, end.lat, end.lon) > 1.0) path.add(end.lat to end.lon)
         return path
+    }
+
+    /** One step of a slideshow along a run of photos. */
+    data class Frame(val photoIndex: Int, val distanceM: Double, val headingDeg: Double)
+
+    /**
+     * Slideshow frames along [run]: a photo every [spacingM] metres or so, each with the direction
+     * of travel there (measured over [headingBaseM] ahead, so GPS jitter does not swing it).
+     */
+    fun frames(run: List<StreetImage>, spacingM: Double = 25.0, headingBaseM: Double = 20.0): List<Frame> {
+        if (run.isEmpty()) return emptyList()
+        val cumulative = DoubleArray(run.size)
+        for (k in 1 until run.size) cumulative[k] = cumulative[k - 1] + distanceM(run[k - 1].lat, run[k - 1].lon, run[k].lat, run[k].lon)
+        val frames = ArrayList<Frame>()
+        var nextAt = 0.0
+        for (k in run.indices) {
+            if (cumulative[k] + 1e-9 < nextAt && k != run.lastIndex) continue
+            // Look ahead for the heading; near the end, look back instead.
+            var j = k
+            while (j < run.lastIndex && cumulative[j] - cumulative[k] < headingBaseM) j++
+            val heading = if (j > k) {
+                Route.bearing(run[k].lat, run[k].lon, run[j].lat, run[j].lon)
+            } else {
+                var b = k
+                while (b > 0 && cumulative[k] - cumulative[b] < headingBaseM) b--
+                if (b < k) Route.bearing(run[b].lat, run[b].lon, run[k].lat, run[k].lon) else run[k].azimuthDeg ?: 0.0
+            }
+            if (frames.isEmpty() || cumulative[k] - frames.last().distanceM >= spacingM * 0.5) {
+                frames.add(Frame(k, cumulative[k], heading))
+            }
+            nextAt = cumulative[k] + spacingM
+        }
+        return frames
     }
 
     /** Length along ordered photos, not counting gaps over [MAX_GAP_M]. */

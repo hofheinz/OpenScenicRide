@@ -76,6 +76,12 @@ class Route private constructor(
         return DoubleArray(n) { sampleAt(elevations, lengthM * it / (n - 1)) }
     }
 
+    /** The route as [count] evenly spaced points (lat, lon), for drawing on a map. */
+    fun pathPoints(count: Int = 400): List<Pair<Double, Double>> {
+        val n = count.coerceAtLeast(2)
+        return List(n) { i -> at(lengthM * i / (n - 1)).let { it.lat to it.lon } }
+    }
+
     /** Largest i with cumulative[i] <= d, kept below the last index so i + 1 exists. */
     private fun segmentIndex(d: Double): Int {
         var lo = 0
