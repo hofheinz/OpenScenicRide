@@ -29,6 +29,8 @@ import org.openscenicride.app.ble.BikeConnection
 import org.openscenicride.app.ble.BikeScanner
 import org.openscenicride.app.geo.OpenMeteo
 import org.openscenicride.app.imagery.GeoBox
+import org.openscenicride.app.imagery.KartaViewProvider
+import org.openscenicride.app.imagery.PhotoSources
 import org.openscenicride.app.imagery.PanoramaxProvider
 import org.openscenicride.app.imagery.PhotoCoverage
 import org.openscenicride.app.imagery.PhotoLoader
@@ -49,7 +51,6 @@ import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.CRC32
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -142,6 +143,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val area: GeoBox? = null,
         /** Photo collections (photos from different days) left out of the list. */
         val scatteredHidden: Int = 0,
+        /** Services that did not answer while others did (their results are missing). */
+        val sourceNote: String? = null,
     )
 
     /**
@@ -185,6 +188,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             ?: Sequences.RoadFilter.ALL,
     )
     val roadFilter: StateFlow<Sequences.RoadFilter> = _roadFilter.asStateFlow()
+
+    /** Which photo services the ride search uses (both by default). */
+    private val _photoSources = MutableStateFlow(
+        prefs.getString(KEY_PHOTO_SOURCES, null)?.let { n -> PhotoSources.entries.firstOrNull { it.name == n } } ?: PhotoSources.BOTH,
+    )
+    val photoSources: StateFlow<PhotoSources> = _photoSources.asStateFlow()
+
+    fun setPhotoSources(sources: PhotoSources) {
+        _photoSources.value = sources
+        prefs.edit().putString(KEY_PHOTO_SOURCES, sources.name).apply()
+    }
 
     /** Order of the search results: nearest first (default) or longest first. */
     private val _sortNearest = MutableStateFlow(prefs.getBoolean(KEY_SORT_NEAREST, true))
@@ -459,8 +473,68 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ------------------------------------------------------------------------------- photos
 
+    /** Photos from several services over several areas, and how each service fared. */
+    private class MultiSearch(
+        val photos: Collection<StreetImage>,
+        /** Searches per service that failed, and the first error of each. */
+        val failures: Map<String, Int>,
+        val firstErrors: Map<String, String>,
+        val requestsPerService: Int,
+        val full: Int,
+    ) {
+        fun failed(service: String) = (failures[service] ?: 0) * 3 > requestsPerService
+    }
+
     /**
-     * Asks Panoramax for photos along the route, in ~250 m pieces, a few requests at a time.
+     * Searches every box with every service, a few requests at a time. A service failing does
+     * not fail the others; [onDone] is called after each request.
+     */
+    private suspend fun searchAll(services: Set<String>, boxes: List<GeoBox>, limit: Int, onDone: () -> Unit): MultiSearch {
+        val providers = services.map { PhotoSources.provider(it, USER_AGENT) }
+        val found = ConcurrentHashMap<String, StreetImage>()
+        val failures = ConcurrentHashMap<String, AtomicInteger>()
+        val firstErrors = ConcurrentHashMap<String, String>()
+        val full = AtomicInteger()
+        withContext(Dispatchers.IO) {
+            val permits = Semaphore(PHOTO_PARALLEL_REQUESTS)
+            providers.flatMap { p -> boxes.map { p to it } }.map { (provider, box) ->
+                async {
+                    permits.withPermit {
+                        try {
+                            val images = provider.search(box, limit)
+                            if (images.size >= limit) full.incrementAndGet()
+                            for (img in images) found.putIfAbsent(img.id, img)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            val n = failures.getOrPut(provider.name) { AtomicInteger() }.incrementAndGet()
+                            val message = e.message ?: e::class.java.simpleName
+                            firstErrors.putIfAbsent(provider.name, message)
+                            if (n <= 2) AppLog.w(TAG, "${provider.name} search failed for $box: $message")
+                        }
+                        onDone()
+                    }
+                }
+            }.awaitAll()
+        }
+        val counts = found.values.groupingBy { it.source }.eachCount()
+        AppLog.d(
+            TAG,
+            "Searched ${boxes.size} areas with ${services.joinToString()}: " +
+                services.joinToString { "$it ${counts[it] ?: 0} photos, ${failures[it]?.get() ?: 0} failed" },
+        )
+        return MultiSearch(found.values, failures.mapValues { it.value.get() }, firstErrors, boxes.size, full.get())
+    }
+
+    /** "KartaView did not answer (…)" for the services that failed, or null. */
+    private fun failureNote(search: MultiSearch, services: Set<String>): String? =
+        services.filter { search.failed(it) }.takeIf { it.isNotEmpty() }?.joinToString("; ") {
+            "$it did not answer (${search.firstErrors[it]})"
+        }
+
+    /**
+     * Asks Panoramax and KartaView for photos along the route, in ~250 m pieces, a few
+     * requests at a time.
      * The result is cached with the route and summarised in the log.
      */
     fun checkPhotos() {
@@ -468,48 +542,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val key = routeKey ?: return
         if (_photos.value.checking) return
         val boxes = PhotoCoverage.queryBoxes(route)
-        _photos.value = PhotoState(checking = true, total = boxes.size)
-        AppLog.d(TAG, "Asking Panoramax for photos along \"${route.name}\" in ${boxes.size} areas")
+        val services = PhotoSources.BOTH.names
+        _photos.value = PhotoState(checking = true, total = boxes.size * services.size)
+        AppLog.d(TAG, "Asking ${services.joinToString(" and ")} for photos along \"${route.name}\" in ${boxes.size} areas")
         photoJob = viewModelScope.launch {
-            val provider = PanoramaxProvider(userAgent = USER_AGENT)
-            val found = ConcurrentHashMap<String, StreetImage>()
-            val failures = AtomicInteger()
-            val firstError = AtomicReference<String?>(null)
             val startedMs = SystemClock.elapsedRealtime()
-            withContext(Dispatchers.IO) {
-                val permits = Semaphore(PHOTO_PARALLEL_REQUESTS)
-                boxes.map { box ->
-                    async {
-                        permits.withPermit {
-                            try {
-                                val images = provider.search(box, PHOTO_SEARCH_LIMIT)
-                                if (images.size >= PHOTO_SEARCH_LIMIT) {
-                                    AppLog.w(TAG, "Panoramax: $PHOTO_SEARCH_LIMIT photos (the limit) in $box")
-                                }
-                                for (img in images) found.putIfAbsent(img.id, img)
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                failures.incrementAndGet()
-                                firstError.compareAndSet(null, e.message ?: e::class.java.simpleName)
-                                AppLog.w(TAG, "Panoramax search failed for $box: ${e.message ?: e::class.java.simpleName}")
-                            }
-                            _photos.update { it.copy(done = it.done + 1) }
-                        }
-                    }
-                }.awaitAll()
-            }
+            val search = searchAll(services, boxes, PHOTO_SEARCH_LIMIT) { _photos.update { it.copy(done = it.done + 1) } }
             if (_ride.value.route !== route) return@launch // another route was opened meanwhile
-            val failed = failures.get()
-            AppLog.d(TAG, "Panoramax searches done in ${(SystemClock.elapsedRealtime() - startedMs) / 1000} s, $failed of ${boxes.size} failed")
-            if (failed * 3 > boxes.size) {
+            val failed = search.failures.values.sum()
+            AppLog.d(TAG, "Photo searches done in ${(SystemClock.elapsedRealtime() - startedMs) / 1000} s, $failed failed")
+            if (services.all { search.failed(it) }) {
                 _photos.value = PhotoState(
-                    error = "Could not reach Panoramax ($failed of ${boxes.size} searches failed: ${firstError.get()}). " +
+                    error = "Could not reach the photo services (${failureNote(search, services)}). " +
                         "Check the internet connection and try again.",
                 )
                 return@launch
             }
-            val images = found.values.toList()
+            failureNote(search, services)?.let { AppLog.w(TAG, it) }
+            val images = search.photos.toList()
             withContext(Dispatchers.IO) {
                 runCatching { photoFile.writeText(PhotoCoverage.toJson(key, images)) }
                     .onFailure { AppLog.e(TAG, "Could not cache the photo list", it) }
@@ -529,7 +579,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // ---------------------------------------------------------------------------- photo rides
 
     /**
-     * Looks up [query] as a place, samples Panoramax in a 12 km square around it and lists the
+     * Looks up [query] as a place, samples the chosen photo services around it and lists the
      * photo sequences found, longest first.
      */
     fun setRidesRadius(km: Int) {
@@ -564,43 +614,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     "Photo rides: ${place.name} (${place.detail}) at ${place.lat}, ${place.lon}; " +
                         "${_ridesRadiusKm.value} km around, ${boxes.size} searches",
                 )
-                _rides.update { it.copy(place = place, step = "Searching Panoramax around ${place.name}…", total = boxes.size) }
-                val provider = PanoramaxProvider(userAgent = USER_AGENT)
-                val found = ConcurrentHashMap<String, StreetImage>()
-                val failures = AtomicInteger()
-                val full = AtomicInteger()
-                val firstError = AtomicReference<String?>(null)
-                withContext(Dispatchers.IO) {
-                    val permits = Semaphore(PHOTO_PARALLEL_REQUESTS)
-                    boxes.map { box ->
-                        async {
-                            permits.withPermit {
-                                try {
-                                    val images = provider.search(box, perCell)
-                                    if (images.size >= perCell) full.incrementAndGet()
-                                    for (img in images) found.putIfAbsent(img.id, img)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    failures.incrementAndGet()
-                                    firstError.compareAndSet(null, e.message ?: e::class.java.simpleName)
-                                }
-                                _rides.update { it.copy(done = it.done + 1) }
-                            }
-                        }
-                    }.awaitAll()
+                val services = _photoSources.value.names
+                _rides.update {
+                    it.copy(place = place, step = "Searching ${services.joinToString(" and ")} around ${place.name}…", total = boxes.size * services.size)
                 }
-                if (failures.get() * 3 > boxes.size) {
-                    _rides.value = PhotoRidesState(
-                        place = place,
-                        searched = true,
-                        error = "Could not reach Panoramax (${failures.get()} of ${boxes.size} searches failed: ${firstError.get()}).",
-                    )
+                val search = searchAll(services, boxes, perCell) { _rides.update { it.copy(done = it.done + 1) } }
+                if (services.all { search.failed(it) }) {
+                    _rides.value = PhotoRidesState(place = place, searched = true, error = "Could not search: ${failureNote(search, services)}.")
                     return@launch
                 }
+                val sourceNote = failureNote(search, services)
                 val all = withContext(Dispatchers.Default) {
                     // Sampled photos of one sequence are often a cell apart; count gaps that size.
-                    Sequences.summarise(found.values, place.lat, place.lon, sampleMaxGapM = maxOf(2000.0, 2 * cellM))
+                    Sequences.summarise(search.photos, place.lat, place.lon, sampleMaxGapM = maxOf(2000.0, 2 * cellM))
                         .filter { it.estimatedLengthM >= MIN_SEQUENCE_SEEN_M }
                 }
                 val (scattered, summaries) = all.partition { it.scattered }
@@ -609,14 +635,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 AppLog.d(
                     TAG,
-                    "Photo rides: ${found.size} photos sampled, ${failures.get()} searches failed, ${full.get()} areas " +
+                    "Photo rides: ${search.photos.size} photos sampled, ${search.failures.values.sum()} searches failed, ${search.full} areas " +
                         "hit the sample limit; ${summaries.size} sequences of ${MIN_SEQUENCE_SEEN_M.roundToInt()} m or more",
                 )
                 for (sq in summaries.take(10)) {
                     AppLog.d(
                         TAG,
                         "  ${sq.id}: ~${(sq.estimatedLengthM / 1000).fmt(1)} km estimated (≥${(sq.lengthSeenM / 1000).fmt(1)} km seen), " +
-                            "${sq.photosSeen} photos, " +
+                            "${sq.photosSeen} photos, ${sq.source}, " +
                             "${(sq.panoramaShare * 100).roundToInt()} % 360°, ${sq.firstDate}, ${sq.host}, " +
                             "${sq.typicalSpeedKmh?.roundToInt() ?: "?"} km/h (${sq.travel.label}), " +
                             "${(sq.distanceFromCentreM / 1000).fmt(1)} km from the centre",
@@ -633,9 +659,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val area = GeoBox(place.lon - dLon, place.lat - dLat, place.lon + dLon, place.lat + dLat)
                 _rides.value = PhotoRidesState(
                     place = place, sequences = listed, searched = true, details = known,
-                    area = area, scatteredHidden = scattered.size,
+                    area = area, scatteredHidden = scattered.size, sourceNote = sourceNote,
                 )
-                fetchSequenceDetails(listed, area)
+                // The catalogue lengths are a Panoramax feature.
+                fetchSequenceDetails(listed.filter { it.source == PanoramaxProvider.NAME }, area)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -770,8 +797,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val points = path.mapIndexed { i, (lat, lon) -> GeoPoint(lat, lon, elevationAt[i]) }
         val placeName = _rides.value.place?.name
         val name = listOfNotNull("Photo ride" + (placeName?.let { " near $it" } ?: ""), summary.firstDate).joinToString(", ")
-        val description = "Along Panoramax sequence ${summary.id} (photos by Panoramax contributors, " +
-            "mostly CC BY-SA 4.0). ${OpenMeteo.ELEVATION_CREDIT}."
+        val description = "Along ${summary.source} sequence ${summary.id} (photos by ${summary.source} contributors, " +
+            "CC BY-SA 4.0). ${OpenMeteo.ELEVATION_CREDIT}."
         val gpx = GpxWriter.write(name, description, points).toByteArray()
         AppLog.d(
             TAG,
@@ -781,7 +808,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return BuiltRide(gpx, name, ordered, { route ->
             RideLibrary.Details(
                 name = name,
-                source = RideLibrary.SOURCE_PANORAMAX,
+                source = if (summary.source == KartaViewProvider.NAME) RideLibrary.SOURCE_KARTAVIEW else RideLibrary.SOURCE_PANORAMAX,
                 lengthM = route.lengthM,
                 ascentM = route.totalAscentM,
                 sequenceId = summary.id,
@@ -846,9 +873,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun loadSequence(summary: Sequences.Summary): List<StreetImage> {
         loadedSequence?.let { (id, photos) -> if (id == summary.id) return photos }
         val area = _rides.value.area
-        val provider = PanoramaxProvider(userAgent = USER_AGENT)
-        var photos = withContext(Dispatchers.IO) { provider.sequence(summary.id, SEQUENCE_LIMIT, area) }
-        if (photos.isEmpty() && area != null) {
+        val provider = PhotoSources.provider(summary.source, USER_AGENT)
+        // KartaView can only be asked by area: page through the part where the sequence was seen
+        // (plus 3 km), not the whole search area.
+        val box = if (provider is KartaViewProvider) {
+            val e = summary.extent
+            if (e != null && area != null) {
+                val m = 3000.0 / 111_195.0
+                GeoBox(maxOf(area.west, e.west - m * 1.6), maxOf(area.south, e.south - m), minOf(area.east, e.east + m * 1.6), minOf(area.north, e.north + m))
+            } else {
+                area
+            }
+        } else {
+            area
+        }
+        var photos = withContext(Dispatchers.IO) { provider.sequence(summary.id, SEQUENCE_LIMIT, box) }
+        if (photos.isEmpty() && area != null && provider is PanoramaxProvider) {
             // In case the catalogue does not combine the two filters: load without the area.
             AppLog.w(TAG, "Sequence ${summary.id}: nothing within the search area; loading without it")
             photos = withContext(Dispatchers.IO) { provider.sequence(summary.id, SEQUENCE_LIMIT) }
@@ -1117,14 +1157,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         updateRideFrames(route, images, key)
         AppLog.d(
             TAG,
-            "Restored ${images.size} cached Panoramax photos: forward coverage ${pct(report.forwardFraction)}",
+            "Restored ${images.size} cached street photos: forward coverage ${pct(report.forwardFraction)}",
         )
     }
 
     private fun logCoverage(route: Route, images: List<StreetImage>, r: PhotoCoverage.Report) {
         AppLog.d(
             TAG,
-            "Panoramax: ${images.size} photos in the search areas, ${r.nearbyCount} within " +
+            "Street photos: ${images.size} in the search areas (${r.sources}), ${r.nearbyCount} within " +
                 "${PhotoCoverage.MATCH_RADIUS_M.roundToInt()} m of the route (${r.panoramaCount} of them 360°), " +
                 "taken ${r.oldest ?: "?"} to ${r.newest ?: "?"}",
         )
@@ -1304,6 +1344,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private const val KEY_RIDES_RADIUS_KM = "ridesRadiusKm"
         private const val KEY_ROAD_FILTER = "roadFilter"
         private const val KEY_SORT_NEAREST = "ridesSortNearest"
+        private const val KEY_PHOTO_SOURCES = "photoSources"
         const val DEFAULT_RIDES_RADIUS_KM = 5
         val RIDES_RADIUS_CHOICES_KM = listOf(2, 5, 10, 20)
         private const val DISCOVERY_CELL_M = 1500.0

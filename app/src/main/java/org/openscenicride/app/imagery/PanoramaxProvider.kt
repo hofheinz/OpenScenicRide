@@ -52,7 +52,7 @@ class PanoramaxProvider(
      * The photos of one sequence, at most [limit], in no promised order; only those inside
      * [box] when given (a sequence can span a country, or be a collection of scattered photos).
      */
-    fun sequence(sequenceId: String, limit: Int, box: GeoBox? = null): List<StreetImage> {
+    override fun sequence(sequenceId: String, limit: Int, box: GeoBox?): List<StreetImage> {
         val id = URLEncoder.encode(sequenceId, "UTF-8")
         val area = box?.let {
             "&bbox=" + listOf(it.west, it.south, it.east, it.north).joinToString(",") { v -> String.format(Locale.US, "%.6f", v) }

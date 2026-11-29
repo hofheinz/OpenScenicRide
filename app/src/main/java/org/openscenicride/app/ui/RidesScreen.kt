@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.openscenicride.app.imagery.PhotoSources
 import org.openscenicride.app.imagery.Sequences
 import org.openscenicride.app.library.RideLibrary
 import java.text.DateFormat
@@ -49,7 +50,7 @@ import kotlin.math.roundToInt
 private enum class RidesView(val title: String) { FIND("Find"), FAVORITES("Favourites"), HISTORY("History") }
 
 /**
- * "Photo rides": find stretches that someone photographed for Panoramax near a place and ride
+ * "Photo rides": find stretches photographed for Panoramax or KartaView near a place and ride
  * along one; or pick a ride from the favourites or the history.
  */
 @Composable
@@ -114,12 +115,13 @@ private fun FindRides(vm: MainViewModel, rides: MainViewModel.PhotoRidesState, l
     val radiusKm by vm.ridesRadiusKm.collectAsStateWithLifecycle()
     val roadFilter by vm.roadFilter.collectAsStateWithLifecycle()
     val sortNearest by vm.sortNearest.collectAsStateWithLifecycle()
+    val photoSources by vm.photoSources.collectAsStateWithLifecycle()
     val colors = MaterialTheme.colorScheme
     val busy = rides.searching || rides.building != null
 
     Text(
         "Planned routes often have long stretches without street photos. Here you can find roads " +
-            "that someone photographed for Panoramax, and ride along them with photos all the way.",
+            "that someone photographed for Panoramax or KartaView, and ride along them with photos all the way.",
         style = MaterialTheme.typography.bodyMedium,
         color = colors.onSurfaceVariant,
     )
@@ -136,6 +138,13 @@ private fun FindRides(vm: MainViewModel, rides: MainViewModel.PhotoRidesState, l
         selected = radiusKm,
         text = { "$it km" },
         onSelect = vm::setRidesRadius,
+    )
+    ChoiceRow(
+        label = "Photos from",
+        choices = PhotoSources.entries,
+        selected = photoSources,
+        text = { it.label },
+        onSelect = vm::setPhotoSources,
     )
     ChoiceRow(
         label = "Roads",
@@ -170,6 +179,7 @@ private fun FindRides(vm: MainViewModel, rides: MainViewModel.PhotoRidesState, l
         }
     }
     rides.error?.let { Notice(it, isError = true) }
+    if (!busy) rides.sourceNote?.let { Notice("Some results are missing: $it.", isError = false) }
 
     val place = rides.place
     val shown = rides.sequences.filter { roadFilter.accepts(it.travel) }.let { list ->
@@ -234,7 +244,7 @@ private fun FindRides(vm: MainViewModel, rides: MainViewModel.PhotoRidesState, l
     }
 
     Text(
-        "Photos: Panoramax contributors (mostly CC BY-SA 4.0). Place search: GeoNames via Open-Meteo. " +
+        "Photos: Panoramax and KartaView contributors (CC BY-SA 4.0). Place search: GeoNames via Open-Meteo. " +
             "Elevation: Copernicus DEM GLO-90 via Open-Meteo.",
         style = MaterialTheme.typography.bodySmall,
         color = colors.onSurfaceVariant,
@@ -291,6 +301,7 @@ private fun SequenceCard(
         Text(
             listOfNotNull(
                 sequence.firstDate,
+                sequence.source,
                 travelText(sequence.travel, sequence.typicalSpeedKmh),
                 kind,
                 detail?.lengthKm?.let { "whole sequence ${it.format(1)} km" },

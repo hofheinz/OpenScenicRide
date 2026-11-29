@@ -110,7 +110,7 @@ private fun DrawScope.drawStreetPhoto(image: ImageBitmap, photo: StreetImage, he
     val dstH = size.height.roundToInt()
     if (dstW <= 0 || dstH <= 0) return
     val aspect = dstW.toDouble() / dstH
-    if (photo.isPanorama) {
+    if (PanoramaCrop.isPanorama(photo, image.width, image.height)) {
         // Zooming in on a panorama is a narrower window.
         val strips = PanoramaCrop.forPanorama(
             image.width, image.height, headingDeg, photo.azimuthDeg ?: headingDeg, PANORAMA_FOV_DEG / scale, aspect,

@@ -25,7 +25,8 @@ Build 11: consistent lengths in the ride list, bigger favourite stars, riding on
 of a route, moving to another spot during a ride, and a forward zoom between photos; tested
 OK except "Longest first" still not sorting by the shown length. Build 12 fixes that and adds
 riding in the background (section 5h) and smoother photo/map gaps. Build 13 adds offline
-photos for favourites (section 5i). Both pending test.
+photos for favourites (section 5i). Both tested OK. Build 14 adds KartaView as a second
+photo source (section 5j); pending test.
 
 ## 1. Goal
 
@@ -421,6 +422,36 @@ the way, from one camera, in one light. It complements planned routes; it does n
 - Trade-off: offline photos are cut for a landscape-ish view; on a phone in portrait the ride
   view shows a narrower part of them (more zoomed in) than online 360° photos.
 
+## 5j. KartaView, the second photo source (build 14)
+
+- `imagery/KartaViewProvider.kt` (parsing unit-tested). KartaView (Grab; CC BY-SA 4.0; mostly
+  phone photos from car dashboards) is used exactly as the OSM iD editor uses it
+  (`modules/services/kartaview.ts` in openstreetmap/iD, fetched from GitHub as the reference):
+  `POST https://kartaview.org/1.0/list/nearby-photos/`, form fields `ipp` (≤ 1000), `page`,
+  `bbTopLeft` ("maxLat,minLon"), `bbBottomRight` ("minLat,maxLon"); answer
+  `currentPageItems[]` with string fields `id`, `lat`, `lng`, `heading`, `shot_date`
+  ("2017-09-24 23:58:07", no zone) or `date_added`, `username`, `name` (storage path),
+  `th_name`, `sequence_id`, `sequence_index`. Photo address: `https://kartaview.org/<path>`
+  with `kartaview.org/storageN/` rewritten to `storageN.openstreetcam.org/`. Errors can come
+  inside an HTTP 200 answer (`status.apiCode` other than "600"); they are reported. The 2.0 API
+  needs authentication and is not used. No keyless one-sequence call is relied on: a sequence is
+  loaded by paging the area where it was seen (+3 km) and keeping its photos. Ids are prefixed
+  "kartaview:" so they never clash with Panoramax ids.
+- 360°: KartaView does not flag panoramas; an image from there exactly 2:1 is treated as one
+  (`PanoramaCrop.isPanorama`).
+- Where it is used: the ride search ("Photos from": Both / Panoramax / KartaView, remembered;
+  default Both; each card names its source; a service that fails while the other answers gives
+  a note instead of an error), the coverage check (always both, counts per source), sequence
+  loading and ride building (by the summary's source; library source "kartaview"), credits.
+  The catalogue-length lookup stays Panoramax-only.
+- `ImageryProvider` now includes `sequence(id, limit, box)`; `imagery/PhotoSources.kt` maps
+  service names to providers; `MainViewModel.searchAll` searches several services over many
+  boxes with per-service failure counts.
+- Another keyless source seen in iD: Mapilio (`modules/services/mapilio.js`): photo points from
+  vector tiles (`geo.mapilio.com` WMTS, Mapbox Vector Tile format) and
+  `https://end.mapilio.com/api/sequence-detail?sequence_uuid=…`. Would need a small MVT
+  decoder; not done.
+
 ## 6. Code map
 
 ```
@@ -444,6 +475,8 @@ app/src/main/java/org/openscenicride/app/
   imagery/
     StreetImage.kt             Photo model, GeoBox, ImageryProvider interface
     PanoramaxProvider.kt       Panoramax search by area and by sequence, parsing (unit-tested)
+    KartaViewProvider.kt       KartaView search by area, sequences by paging (unit-tested)
+    PhotoSources.kt            Which services a search uses; provider by service name
     PhotoCoverage.kt           Search boxes along a route, coverage analysis, cache file
     Sequences.kt               Photo rides: discovery grid, ordering, ride path (unit-tested)
   geo/OpenMeteo.kt             Place search and elevations (unit-tested parsing)
@@ -501,8 +534,8 @@ quiet overlay of 3–4 figures.
    *Done, pending test:* preview slideshow, maps, photo loading and 360° cropping (section 5d).
    *Done:* the ride view (section 5g), forward zoom, riding a section, moving during a ride.
    *Done, pending test:* riding in the background (5h), offline photos for favourites (5i).
-   *Next candidates:* KartaView as a second photo source; route planning inside the app
-   (milestone 4).
+   *Done, pending test:* KartaView as a second source (5j). *Next candidates:* route planning
+   inside the app (milestone 4); Mapilio as a third keyless source.
    *Next:* prefetch and cache images along the route; choose the image by position and
    heading (360° panoramas cropped to the direction of travel); smooth crossfade/zoom player;
    map fallback where there is no coverage; attribution and licence display. Mapillary is
@@ -540,7 +573,16 @@ use. Before distributing the app publicly, create a private key, store it as a G
 secret, and change `app/build.gradle.kts` to read it from there. Changing the key means
 uninstalling the old app once.
 
-## 10. Test checklist (v0.3, builds 12 and 13)
+## 10. Test checklist (v0.3, build 14: KartaView)
+
+1. Rides → Find, "Photos from: Both": cards say "Panoramax" or "KartaView". Try "KartaView"
+   alone near Haiger and near a city you know has KartaView photos.
+2. Preview and ride a KartaView sequence: photos load (from storageN.openstreetcam.org), face
+   forward, credit says KartaView.
+3. Route panel → "Check street photos": the summary lists counts per source.
+4. If KartaView fails, a note says so while Panoramax results still show. Send the log.
+
+## 10a. Earlier checklist (v0.3, builds 12 and 13, done)
 
 1. Rides → Find → "Longest first": cards in descending order of the length they show.
 2. Connect the bike and start a ride; a "Riding with …" notification appears (on Android 13+

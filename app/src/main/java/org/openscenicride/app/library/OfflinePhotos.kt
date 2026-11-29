@@ -30,7 +30,7 @@ object OfflinePhotos {
     /** JPEG bytes of the view of [photo] (decoded as [bitmap]) towards [headingDeg]. */
     fun forwardView(bitmap: Bitmap, photo: StreetImage, headingDeg: Double): ByteArray {
         val view: Bitmap = when {
-            photo.isPanorama -> {
+            PanoramaCrop.isPanorama(photo, bitmap.width, bitmap.height) -> {
                 val strips = PanoramaCrop.forPanorama(
                     bitmap.width, bitmap.height, headingDeg, photo.azimuthDeg ?: headingDeg, FOV_DEG, ASPECT,
                 )

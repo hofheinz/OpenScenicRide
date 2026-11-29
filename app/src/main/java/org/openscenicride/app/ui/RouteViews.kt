@@ -210,7 +210,7 @@ internal fun ElevationProfile(
 private const val PROFILE_POINTS = 300
 private const val MIN_VERTICAL_SPAN_M = 50.0
 
-/** What Panoramax has along the route: a check button, progress, or the result. */
+/** What Panoramax and KartaView have along the route: a check button, progress, or the result. */
 @Composable
 private fun PhotoSection(photos: MainViewModel.PhotoState, onCheck: () -> Unit) {
     val colors = MaterialTheme.colorScheme
@@ -218,7 +218,7 @@ private fun PhotoSection(photos: MainViewModel.PhotoState, onCheck: () -> Unit) 
     when {
         photos.checking -> {
             Text(
-                "Looking for Panoramax photos along the route… ${photos.done} of ${photos.total}",
+                "Looking for street photos along the route (Panoramax, KartaView)… ${photos.done} of ${photos.total}",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
             )
@@ -235,7 +235,8 @@ private fun PhotoSection(photos: MainViewModel.PhotoState, onCheck: () -> Unit) 
             )
             val years = listOfNotNull(report.oldest?.take(4), report.newest?.take(4)).distinct().joinToString("–")
             Text(
-                "${report.nearbyCount} Panoramax photos" +
+                "${report.nearbyCount} photos" +
+                    (if (report.sources.isNotEmpty()) " (${report.sources.entries.joinToString { "${it.key} ${it.value}" }})" else "") +
                     (if (report.panoramaCount > 0) ", ${report.panoramaCount} of them 360°" else "") +
                     (if (years.isNotEmpty()) ", taken $years" else "") +
                     ". Green: photos looking ahead; blue: photos looking elsewhere.",
@@ -253,7 +254,7 @@ private fun PhotoSection(photos: MainViewModel.PhotoState, onCheck: () -> Unit) 
         }
         else -> {
             photos.error?.let { Notice(it, isError = true) }
-            OutlinedButton(onClick = onCheck) { Text("Check street photos (Panoramax)") }
+            OutlinedButton(onClick = onCheck) { Text("Check street photos") }
         }
     }
 }

@@ -15,6 +15,14 @@ object PanoramaCrop {
     /** A source rectangle and the share of the view's width it fills, left to right. */
     data class Strip(val srcLeft: Int, val srcTop: Int, val srcWidth: Int, val srcHeight: Int, val dstWidthFraction: Double)
 
+    /**
+     * Whether [photo], decoded as [width] × [height], is a 360° panorama. Panoramax says so;
+     * KartaView does not, so an image from there exactly twice as wide as high counts as one
+     * (equirectangular panoramas always are; phone photos are 4:3 or 16:9).
+     */
+    fun isPanorama(photo: StreetImage, width: Int, height: Int): Boolean =
+        photo.isPanorama || (photo.source == KartaViewProvider.NAME && kotlin.math.abs(width - 2 * height) <= height / 50)
+
     /** Signed angle from [from] to [to], -180 to 180 degrees. */
     fun signedAngle(from: Double, to: Double): Double = ((to - from) % 360.0 + 540.0) % 360.0 - 180.0
 

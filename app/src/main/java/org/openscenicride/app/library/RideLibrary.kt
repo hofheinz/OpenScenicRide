@@ -210,6 +210,7 @@ class RideLibrary(private val root: File, private val maxHistory: Int = DEFAULT_
         const val DEFAULT_MAX_HISTORY = 30
         const val SOURCE_FILE = "file"
         const val SOURCE_PANORAMAX = "panoramax"
+        const val SOURCE_KARTAVIEW = "kartaview"
         private const val ROUTE_FILE = "route.gpx"
         private const val PHOTOS_FILE = "photos.json"
         private const val INFO_FILE = "ride.json"

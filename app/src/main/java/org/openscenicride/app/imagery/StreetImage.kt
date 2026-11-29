@@ -39,4 +39,7 @@ interface ImageryProvider {
 
     /** Photos inside [box], at most [limit]. Blocking network call: run it off the main thread. */
     fun search(box: GeoBox, limit: Int): List<StreetImage>
+
+    /** The photos of one sequence (ids as this provider gives them), only inside [box] when given. */
+    fun sequence(sequenceId: String, limit: Int, box: GeoBox? = null): List<StreetImage>
 }

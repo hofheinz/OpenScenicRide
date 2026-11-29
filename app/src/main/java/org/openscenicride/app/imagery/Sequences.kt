@@ -48,6 +48,10 @@ object Sequences {
         val typicalSpeedKmh: Double? = null,
         /** Hours between the first and the last sampled photo; null if the photos have no times. */
         val timeSpanHours: Double? = null,
+        /** The photo service it comes from (Panoramax, KartaView). */
+        val source: String = PanoramaxProvider.NAME,
+        /** Where its sampled photos lie. */
+        val extent: GeoBox? = null,
     ) {
         val travel: Travel get() = Travel.of(typicalSpeedKmh)
 
@@ -144,6 +148,8 @@ object Sequences {
                     distanceFromCentreM = photos.minOf { distanceM(centreLat, centreLon, it.lat, it.lon) },
                     typicalSpeedKmh = typicalSpeedKmh(ordered),
                     timeSpanHours = timeSpanHours(photos),
+                    source = photos.first().source,
+                    extent = GeoBox(photos.minOf { it.lon }, photos.minOf { it.lat }, photos.maxOf { it.lon }, photos.maxOf { it.lat }),
                 )
             }
             .sortedByDescending { it.estimatedLengthM }

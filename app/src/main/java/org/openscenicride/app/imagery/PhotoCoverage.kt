@@ -66,6 +66,8 @@ object PhotoCoverage {
         val newest: String?,
         val licenses: Map<String, Int>,
         val hosts: Map<String, Int>,
+        /** Nearby photos by service (Panoramax, KartaView). */
+        val sources: Map<String, Int> = emptyMap(),
     ) {
         val coveredFraction: Double get() = fraction(covered)
         val forwardFraction: Double get() = fraction(coveredForward)
@@ -124,6 +126,7 @@ object PhotoCoverage {
             newest = dates.lastOrNull(),
             licenses = near.groupingBy { it.license ?: "unknown" }.eachCount(),
             hosts = near.groupingBy { it.host ?: "unknown" }.eachCount(),
+            sources = near.groupingBy { it.source }.eachCount(),
         )
     }
 
