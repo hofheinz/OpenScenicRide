@@ -85,11 +85,13 @@ class BikeScanner(context: Context) {
 
     private fun handle(result: ScanResult) {
         val record = result.scanRecord
-        val name = record?.deviceName ?: try {
+        val rawName = record?.deviceName ?: try {
             result.device.name
         } catch (e: SecurityException) {
             null
         }
+        // Some devices pad their names with NUL characters ("iO Sense\u0000\u0000\u0000").
+        val name = rawName?.trim { it.isWhitespace() || it == '\u0000' }?.takeIf { it.isNotEmpty() }
         val serviceUuids = record?.serviceUuids.orEmpty().map { it.uuid }
         val ftms = Uuids.FTMS_SERVICE in serviceUuids
         val domyos = name?.uppercase(Locale.ROOT)?.startsWith("DOMYOS") == true

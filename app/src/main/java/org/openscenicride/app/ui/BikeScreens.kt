@@ -53,7 +53,8 @@ import kotlin.math.roundToInt
 @Composable
 fun BikeScreen(vm: MainViewModel, status: BikeConnection.Status) {
     when (status) {
-        is BikeConnection.Status.Connected -> LiveScreen(vm, status)
+        is BikeConnection.Status.Connected -> LiveScreen(vm, status, reconnecting = false)
+        is BikeConnection.Status.Reconnecting -> LiveScreen(vm, status.last, reconnecting = true)
         is BikeConnection.Status.Connecting -> ConnectingScreen(status, onCancel = vm::disconnect)
         is BikeConnection.Status.Failed -> ConnectScreen(vm, status.message)
         BikeConnection.Status.Idle -> ConnectScreen(vm, null)
@@ -227,10 +228,12 @@ private fun ConnectingScreen(status: BikeConnection.Status.Connecting, onCancel:
 // ------------------------------------------------------------------------------------ live
 
 @Composable
-private fun LiveScreen(vm: MainViewModel, status: BikeConnection.Status.Connected) {
+private fun LiveScreen(vm: MainViewModel, status: BikeConnection.Status.Connected, reconnecting: Boolean) {
     val data by vm.connection.data.collectAsStateWithLifecycle()
     val sim by vm.sim.collectAsStateWithLifecycle()
+    val ride by vm.ride.collectAsStateWithLifecycle()
     val usesBikeSimulation = sim.useBikeSimulation && status.canSimulateGrade
+    val onRoute = ride.route != null
 
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
@@ -240,12 +243,20 @@ private fun LiveScreen(vm: MainViewModel, status: BikeConnection.Status.Connecte
             Column(Modifier.weight(1f)) {
                 Text(status.deviceName, style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    "Connected via ${status.driverLabel}",
+                    if (reconnecting) "Reconnecting…" else "Connected via ${status.driverLabel}",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             OutlinedButton(onClick = vm::disconnect) { Text("Disconnect") }
+        }
+
+        if (reconnecting) {
+            Notice(
+                "The console went to sleep, so the connection dropped. Pedal to wake it: " +
+                    "the app reconnects by itself and your ride carries on.",
+                isError = false,
+            )
         }
 
         MetricRow {
@@ -271,7 +282,8 @@ private fun LiveScreen(vm: MainViewModel, status: BikeConnection.Status.Connecte
         }
         if (data.powerIsEstimated) {
             Text(
-                "≈ Power is estimated from resistance and cadence, the way QZ does it. It will need calibrating.",
+                "≈ Power is estimated from resistance and cadence, the way QZ does it, because the bike " +
+                    "has not reported its own figure yet.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -293,26 +305,36 @@ private fun LiveScreen(vm: MainViewModel, status: BikeConnection.Status.Connecte
             }
         }
 
+        RoutePanel(vm, ride)
+
         Panel {
-            Text("Test a climb", style = MaterialTheme.typography.titleMedium)
-            Text(
-                "Until routes arrive, set a grade by hand. Virtual speed follows your power and this grade, " +
-                    "for a 75 kg rider.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Grade", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                Column(Modifier.weight(1f)) {
+                    Text("Hills", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        if (onRoute) {
+                            "The route sets the grade. Virtual speed follows your power and the grade, for a 75 kg rider."
+                        } else {
+                            "Without a route, set a grade by hand. Virtual speed follows your power and this grade, " +
+                                "for a 75 kg rider."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 Text(
                     String.format(Locale.getDefault(), "%+.1f %%", sim.gradePercent),
                     style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.padding(start = 12.dp),
                 )
             }
-            Slider(
-                value = sim.gradePercent.toFloat(),
-                onValueChange = { vm.setGrade((it * 2).roundToInt() / 2.0) },
-                valueRange = -10f..15f,
-            )
+            if (!onRoute) {
+                Slider(
+                    value = sim.gradePercent.toFloat(),
+                    onValueChange = { vm.setGrade((it * 2).roundToInt() / 2.0) },
+                    valueRange = -10f..15f,
+                )
+            }
             SwitchRow("Change resistance with the grade", sim.autoResistance, vm::setAutoResistance)
             if (status.canSimulateGrade) {
                 SwitchRow("Let the bike turn grade into resistance (FTMS simulation)", sim.useBikeSimulation, vm::setUseBikeSimulation)
@@ -366,7 +388,7 @@ private fun Metric(label: String, value: String?, unit: String, modifier: Modifi
 }
 
 @Composable
-private fun Panel(content: @Composable () -> Unit) {
+internal fun Panel(content: @Composable () -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
@@ -387,7 +409,7 @@ private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Un
 }
 
 @Composable
-private fun Notice(message: String, isError: Boolean) {
+internal fun Notice(message: String, isError: Boolean) {
     val colors = MaterialTheme.colorScheme
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -399,4 +421,4 @@ private fun Notice(message: String, isError: Boolean) {
     }
 }
 
-private fun Double.format(decimals: Int): String = String.format(Locale.getDefault(), "%.${decimals}f", this)
+internal fun Double.format(decimals: Int): String = String.format(Locale.getDefault(), "%.${decimals}f", this)

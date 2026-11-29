@@ -3,10 +3,13 @@ package org.openscenicride.app.ui
 
 import android.app.Application
 import android.content.Context
+import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
+import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,12 +18,17 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.openscenicride.app.BuildConfig
 import org.openscenicride.app.ble.BikeConnection
 import org.openscenicride.app.ble.BikeScanner
 import org.openscenicride.app.log.AppLog
+import org.openscenicride.app.route.Route
 import org.openscenicride.app.sim.ResistanceMapper
 import org.openscenicride.app.sim.RiderPhysics
+import java.io.File
+import java.util.Locale
+import kotlin.math.abs
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -48,8 +56,31 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val virtualDistanceKm: Double = 0.0,
     )
 
-    private val _sim = MutableStateFlow(SimState(flatLevel = prefs.getInt(KEY_FLAT_LEVEL, 5)))
+    private val _sim = MutableStateFlow(
+        SimState(
+            flatLevel = prefs.getInt(KEY_FLAT_LEVEL, 5),
+            autoResistance = prefs.getBoolean(KEY_AUTO_RESISTANCE, false),
+        ),
+    )
     val sim: StateFlow<SimState> = _sim.asStateFlow()
+
+    /** The route being ridden, if any. While there is one, its grade replaces the hand-set grade. */
+    data class RideState(
+        val route: Route? = null,
+        /** Metres ridden along the route; survives reconnects and app restarts. */
+        val progressM: Double = 0.0,
+        val loading: Boolean = false,
+        val error: String? = null,
+    ) {
+        val finished: Boolean get() = route != null && progressM >= route.lengthM
+    }
+
+    private val _ride = MutableStateFlow(RideState())
+    val ride: StateFlow<RideState> = _ride.asStateFlow()
+
+    /** The last opened GPX file is kept here so the route is still there after a restart. */
+    private val routeFile = File(app.filesDir, "routes/current.gpx")
+    private var lastProgressSaveMs = 0L
 
     private val physics = RiderPhysics()
     private var scanTimeout: Job? = null
@@ -60,6 +91,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             "OpenScenicRide ${BuildConfig.VERSION_NAME} on ${Build.MANUFACTURER} ${Build.MODEL}, " +
                 "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
         )
+        viewModelScope.launch { restoreRoute() }
         viewModelScope.launch { runPhysics() }
         viewModelScope.launch {
             // Re-apply the grade whenever a bike becomes ready, so auto resistance starts right away.
@@ -114,11 +146,108 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setGrade(percent: Double) {
+        if (_ride.value.route != null) return // the route sets the grade
         _sim.update { it.copy(gradePercent = percent) }
         applyGrade()
     }
 
+    // ------------------------------------------------------------------------------- routes
+
+    fun openRoute(uri: Uri) {
+        if (_ride.value.loading) return
+        _ride.update { it.copy(loading = true, error = null) }
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bytes = app.contentResolver.openInputStream(uri)?.use { input ->
+                        val data = input.readBytes()
+                        if (data.size > MAX_GPX_BYTES) error("The file is larger than ${MAX_GPX_BYTES / 1_000_000} MB")
+                        data
+                    } ?: error("The file could not be opened")
+                    val fallbackName = displayName(uri)?.substringBeforeLast('.')?.takeIf { it.isNotBlank() } ?: "Route"
+                    val route = Route.fromGpx(bytes, fallbackName)
+                    routeFile.parentFile?.mkdirs()
+                    routeFile.writeBytes(bytes)
+                    route
+                }
+            }
+            result
+                .onSuccess { route ->
+                    AppLog.d(TAG, "Opened route ${describe(route)}")
+                    prefs.edit().putString(KEY_ROUTE_NAME, route.name).putFloat(KEY_ROUTE_PROGRESS, 0f).apply()
+                    _ride.value = RideState(route = route)
+                    followRoute(route, 0.0)
+                }
+                .onFailure { e ->
+                    AppLog.e(TAG, "Could not open the route", e)
+                    _ride.update { it.copy(loading = false, error = e.message ?: "The route could not be read") }
+                }
+        }
+    }
+
+    fun restartRoute() {
+        val route = _ride.value.route ?: return
+        _ride.update { it.copy(progressM = 0.0) }
+        saveProgress(0.0)
+        physics.reset()
+        followRoute(route, 0.0)
+        AppLog.d(TAG, "Route restarted")
+    }
+
+    fun closeRoute() {
+        _ride.value = RideState()
+        routeFile.delete()
+        prefs.edit().remove(KEY_ROUTE_NAME).remove(KEY_ROUTE_PROGRESS).apply()
+        _sim.update { it.copy(gradePercent = 0.0) }
+        applyGrade()
+        AppLog.d(TAG, "Route closed")
+    }
+
+    private suspend fun restoreRoute() {
+        if (!routeFile.exists()) return
+        val name = prefs.getString(KEY_ROUTE_NAME, null) ?: "Route"
+        val route = withContext(Dispatchers.IO) {
+            runCatching { Route.fromGpx(routeFile.readBytes(), name) }
+                .onFailure { AppLog.e(TAG, "The saved route could not be read", it) }
+                .getOrNull()
+        } ?: return
+        if (_ride.value.route != null) return // the user opened another route meanwhile
+        val progress = prefs.getFloat(KEY_ROUTE_PROGRESS, 0f).toDouble().coerceIn(0.0, route.lengthM)
+        AppLog.d(TAG, "Restored route ${describe(route)} at ${(progress / 1000).fmt(2)} km")
+        _ride.value = RideState(route = route, progressM = progress)
+        followRoute(route, progress)
+    }
+
+    /** Takes the grade from the route at [progressM]; the end of the route is flat. */
+    private fun followRoute(route: Route, progressM: Double) {
+        val grade = if (progressM >= route.lengthM) 0.0 else route.at(progressM).gradePercent
+        if (abs(grade - _sim.value.gradePercent) >= GRADE_CHANGE_THRESHOLD) {
+            _sim.update { it.copy(gradePercent = grade) }
+            applyGrade()
+        }
+    }
+
+    private fun saveProgress(progressM: Double) {
+        prefs.edit().putFloat(KEY_ROUTE_PROGRESS, progressM.toFloat()).apply()
+    }
+
+    private fun displayName(uri: Uri): String? = try {
+        getApplication<Application>().contentResolver
+            .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun describe(route: Route): String =
+        "\"${route.name}\": ${(route.lengthM / 1000).fmt(1)} km, ${route.pointCount} points, " +
+            "${route.totalAscentM.fmt(0)} m up, elevation ${if (route.hasElevation) "from the file" else "missing (flat)"}"
+
+    private fun Double.fmt(decimals: Int): String = String.format(Locale.US, "%.${decimals}f", this)
+
     fun setAutoResistance(on: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_RESISTANCE, on).apply()
         _sim.update { it.copy(autoResistance = on) }
         applyGrade()
     }
@@ -177,6 +306,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     virtualDistanceKm = it.virtualDistanceKm + speedMs * dt / 1000.0,
                 )
             }
+            val ride = _ride.value
+            val route = ride.route
+            if (route != null && speedMs > 0.0 && !ride.finished) {
+                val progress = (ride.progressM + speedMs * dt).coerceAtMost(route.lengthM)
+                _ride.update { it.copy(progressM = progress) }
+                followRoute(route, progress)
+                if (progress >= route.lengthM) {
+                    AppLog.d(TAG, "Route finished")
+                    saveProgress(progress)
+                } else if (now - lastProgressSaveMs > PROGRESS_SAVE_INTERVAL_MS) {
+                    lastProgressSaveMs = now
+                    saveProgress(progress)
+                }
+            }
         }
     }
 
@@ -201,6 +344,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private const val KEY_BIKE_NAME = "bikeName"
         private const val KEY_PROTOCOL = "protocol"
         private const val KEY_FLAT_LEVEL = "flatLevel"
+        private const val KEY_AUTO_RESISTANCE = "autoResistance"
+        private const val KEY_ROUTE_NAME = "routeName"
+        private const val KEY_ROUTE_PROGRESS = "routeProgressM"
+        private const val MAX_GPX_BYTES = 30_000_000
+        private const val GRADE_CHANGE_THRESHOLD = 0.1
+        private const val PROGRESS_SAVE_INTERVAL_MS = 10_000L
         private const val SCAN_DURATION_MS = 15_000L
         private const val PHYSICS_STEP_MS = 250L
         private const val STALE_DATA_MS = 3_000L

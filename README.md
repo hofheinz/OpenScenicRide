@@ -5,8 +5,10 @@ bike directly over Bluetooth (no bridge app), turns your effort into a virtual r
 moves you along a route with street-level photos from open sources such as Panoramax and
 Mapillary, while the bike's resistance follows the climbs and descents.
 
-**Status: milestone 1 of 5 (v0.1).** The app connects to the bike, shows live data, changes
-resistance and lets you test a climb by hand. Routes, maps and photos come next. See
+**Status: milestone 2 of 5 under way (v0.2).** The app connects to the bike, shows live data
+(including the console's own power figure), changes resistance, reconnects by itself when the
+console falls asleep, and rides GPX routes: the route's grade sets the resistance and an
+elevation profile shows where you are. Maps and street-level photos come next. See
 [docs/HANDOFF.md](docs/HANDOFF.md) for the full plan, decisions and protocol notes.
 
 Built and tested against a Decathlon Domyos EB 900 and a Samsung Galaxy S24+. Bikes that speak

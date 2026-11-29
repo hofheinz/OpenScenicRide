@@ -3,10 +3,13 @@
 This file is the project's memory. It records what the owner asked for, what was decided and
 why, how the bike protocols work, and what comes next. To continue the work in a new chat with
 Claude (or to bring in a contributor), share this file plus the latest app log and, if a build
-failed, the error output from GitHub Actions.
+failed, the error output from GitHub Actions. The repository is public at
+<https://github.com/hofheinz/OpenScenicRide>, so Claude can read the current code there
+(section 11).
 
-Last updated: 29 November 2026, end of milestone 1 (code written, first CI build and bike test
-still pending).
+Last updated: 29 November 2026. Milestone 1 tested on the bike (first log, build 1). First part
+of milestone 2 written (v0.2): console power, automatic reconnect, GPX routes with elevation
+profile and grade-driven resistance. Its first CI build and bike test are pending.
 
 ## 1. Goal
 
@@ -27,12 +30,15 @@ the owner's bike but is a bridge and clunky to set up, which is why this app exi
   the Bluetooth variant (EB 900 B / "Connected Exercise Bike 900"), since the original 2019
   EB 900 had no Bluetooth, and that those variants differ only in the console. Self-powered
   console (it switches off when the rider stops pedalling).
-- **Bluetooth facts seen with nRF Connect:** advertises as `Domyos-Bike-0148`; the
-  advertisement lists the Fitness Machine service UUID `00001826-0000-1000-8000-00805f9b34fb`;
-  flags `0x06` (normal: LE general discoverable, no classic Bluetooth). nRF Connect could not
-  connect. Likely causes, unconfirmed: the console fell asleep, or another app (E-Connected,
-  QZ) still held the bike's single connection. The bike does not appear in Android's Bluetooth
-  settings, which is normal for BLE fitness devices (they are not paired).
+- **Bluetooth facts (confirmed by the app's first log):** advertises as `Domyos-Bike-0148`
+  (address `FC:36:39:33:46:83`) with the Fitness Machine service UUID `0x1826` in the
+  advertisement, but **the GATT table has no FTMS service**. Device Information: manufacturer
+  "EW. Inc", model "Domyos FTMS", firmware "3221_V1.0 21051101", software "1.0.0". Services:
+  Generic Access, Generic Attribute, Device Information, Heart Rate (`0x180D`, notify `0x2A37`),
+  the Domyos serial service (`49535343-…`), and an unknown vendor service
+  `02f00000-0000-0000-0000-00000000fe00` (characteristics `ff00`–`ff03`; probably the module's
+  firmware update service; left alone). The bike is not paired, which is normal for BLE fitness
+  devices. The console switches off about 15 s after the pedals stop, which drops the connection.
 - **Official app:** Domyos E-Connected (shows up as "Domyos E-connected FR Mobile (Android)").
 - **QZ works with this bike**, so QZ's protocol code is the reference implementation.
 - **Phone:** Samsung Galaxy S24+, latest Android available for it.
@@ -64,11 +70,18 @@ token entered by the user in settings).
 
 ## 4. Bike protocols as implemented
 
-### Protocol selection (`BikeConnection`)
+### Protocol selection and reconnecting (`BikeConnection`)
 
 After connecting, the app lists the GATT table in the log. **Automatic** uses the Domyos
 proprietary service when present, otherwise FTMS (the same order as QZ's `domyosbike` class).
-The user can force either protocol on the connect screen.
+The user can force either protocol on the connect screen. On the EB 900 only the Domyos protocol
+exists; forcing FTMS fails with a message saying so.
+
+Once the bike has been ready, a lost connection does not end the session: the status becomes
+`Reconnecting`, the live screen stays up with a notice, and the app tries one connection every
+~1.5 s (each attempt times out after 12 s) until the console wakes. The ride state (virtual
+speed, route progress) lives in the view model and carries on. It gives up after 20 minutes, or
+at once if Bluetooth is switched off. On reconnect the GATT table is not logged again.
 
 ### Domyos proprietary protocol (`DomyosProtocol`, `DomyosDriver`)
 
@@ -79,18 +92,39 @@ Ported from QZ `src/devices/domyosbike/domyosbike.cpp`.
   `49535343-1e4d-4bd9-ba61-23c647249616`.
 - Packets start with `f0`; the last byte is the sum of all previous bytes modulo 256.
   Packets longer than 20 bytes are written in 20-byte chunks, with write-with-response.
-- **Init:** 10 steps (QZ's "changyow" sequence). Each step waits up to 300 ms for a
-  notification that is not exactly 20 bytes long (QZ's test for "the bike answered"); retried
-  up to 8 times, then the app carries on (QZ retries forever). When the console's start button
-  is pressed (status byte 22 = `06`), the init runs again with an extra "start" step.
+- **Init:** 10 steps (QZ's "changyow" sequence). Each step waits up to 600 ms for a
+  notification that is not exactly 20 bytes long (QZ's test for "the bike answered"); up to 3
+  attempts, then the app carries on (QZ retries forever). The EB 900 answers most steps within
+  ~120 ms but sometimes takes up to a second, and **never answers step 6 (`f0 ab 9b`)**; the bike
+  works fine regardless. With the first version's 8 × 300 ms this step cost ~6 s of a ~10 s
+  init. When the console's start button is pressed (status byte 22 = `06`), the init runs again
+  with an extra "start" step.
 - **Loop every 300 ms:** poll with `f0 ac 9c`; every third tick send the distance packet
   (`f0 cd …`) and the display packet (`f0 cb …`), using QZ's default settings (values ×10).
-- **Status packet:** 26 bytes starting `f0 bc`, sometimes split 20 + 6. Speed = bytes 6–7 / 10
-  km/h; cadence = byte 9; kcal = bytes 10–11 (`ff` in byte 10 means 0); distance = bytes
-  12–13 / 10 km; resistance = byte 14; heart rate = byte 18; byte 22 = console button.
-- **Resistance:** 23-byte packet `f0 ad …` with the level in byte 10; levels 1–15.
-- **Power is not reported.** Estimated with QZ's formula
-  (10.39 + 1.45 × (level − 1)) × e^(0.028 × cadence), marked "≈" in the app.
+- **Status packet:** 26 bytes starting `f0 bc`, sometimes split 20 + 6 (the EB 900 sends it
+  whole). Byte 3 = cadence again; **bytes 4–5 = power in W as the console computes it**; speed
+  = bytes 6–7 / 10 km/h; cadence = byte 9; kcal = bytes 10–11 (`ff` in byte 10 means 0);
+  distance = bytes 12–13 / 10 km; resistance = byte 14; heart rate = byte 18; byte 20 unknown
+  (rises to about `c6` while pedalling, drops slowly when stopped; perhaps the generator
+  voltage); byte 22 = console button.
+- **How bytes 4–5 were identified:** QZ ignores them. In the first log they are 0 when the
+  pedals stand still, grow with cadence at a fixed level and jump with the level at a fixed
+  cadence (level 1 / 60 rpm: 56; level 15 / 60 rpm: 301), and the console's speed is a strictly
+  increasing function of them across the whole ride (42 W → 16.0 km/h … 301 W → 35.2 km/h).
+  So the console turns its power figure into its speed. Unit test
+  `consoleSpeedRisesWithConsolePower` keeps those packets. Still to confirm by eye against
+  the console's watt display.
+- **Echoes:** the console answers a resistance packet `f0 ad …` with the same bytes as
+  `f0 bd …`, the display packet `f0 cb …` with `f0 db …` and the distance packet `f0 cd …` with
+  `f0 dd …` (27 bytes, carrying the values we sent). These are logged as "27 bytes" / "23 bytes".
+- **Resistance:** 23-byte packet `f0 ad …` with the level in byte 10; levels 1–15, confirmed on
+  the EB 900. The console's status shows the new level ~1–1.5 s after the command; the rider
+  feels it at about the same time. Requests are coalesced (only the latest pending level is
+  sent).
+- **Power:** the console's figure (bytes 4–5) once any status has carried a plausible value
+  (1–2500 W); until then, QZ's estimate (10.39 + 1.45 × (level − 1)) × e^(0.028 × cadence),
+  marked "≈" in the app. QZ's formula is far lower at high levels (level 15 / 60 rpm: 165 W
+  against the console's 301 W).
 
 ### FTMS (`Ftms`, `FtmsDriver`)
 
@@ -104,6 +138,8 @@ Ported from QZ `src/devices/domyosbike/domyosbike.cpp`.
   estimated from the last requested level; some advertise FTMS but do not implement it.
 - Indoor Bike Data may spread values over several notifications; the driver keeps the last
   known value of each field.
+- Not usable on the owner's EB 900 (no FTMS service in its GATT table, see section 2). The
+  driver stays for other bikes.
 - Simulation mode (op code `0x11`: grade, wind, rolling resistance) is offered as a switch
   when the feature bits claim support. QZ does not use it for Domyos bikes; to be tested.
 
@@ -115,7 +151,10 @@ Ported from QZ `src/devices/domyosbike/domyosbike.cpp`.
 - `ResistanceMapper`: level = flat-road level + grade × levels per percent (1 per % on 15-level
   bikes, 2 per % on 32-level bikes), clamped. The flat-road level is a user setting.
 - `PowerEstimator`: QZ's Domyos formula; bikes with more than 15 levels are scaled to 15.
-  Needs calibrating against a real power meter at some point.
+  Now only a fallback for Domyos consoles that do not report power.
+- Grade source: the hand-set slider, or the route at the current route distance when a route
+  is open (section 7, milestone 2). The grade is pushed to the resistance logic whenever it
+  changes by 0.1 % or more; the Domyos path only sends a command when the level changes.
 
 ## 6. Code map
 
@@ -133,8 +172,13 @@ app/src/main/java/org/openscenicride/app/
     Ftms.kt                    Pure FTMS parsing/command building (unit-tested)
     BikeData.kt, Uuids.kt
   sim/                         RiderPhysics, ResistanceMapper, PowerEstimator (unit-tested)
+  route/
+    Gpx.kt                     GPX 1.0/1.1 reader (SAX: runs on Android and in JVM tests)
+    Route.kt                   Distance, smoothed elevation and grade, position and heading
+                               along the route (unit-tested)
   log/                         AppLog (in-app log), LogExport (share file / copy)
-  ui/                          MainViewModel, AppRoot, BikeScreens, LogScreen, theme/
+  ui/                          MainViewModel, AppRoot, BikeScreens, RouteViews (route panel and
+                               elevation profile), LogScreen, theme/
 app/src/test/                  JUnit tests, run by CI after each build
 .github/workflows/build.yml    Builds the APK, publishes the "latest" release, runs tests
 ```
@@ -150,14 +194,17 @@ quiet overlay of 3–4 figures.
 
 ## 7. Milestones
 
-1. **Bike link (v0.1, current).** Connect, live data, resistance buttons, hand-set grade with
-   physics and auto resistance, log sharing, CI. *Status: written; pure-Kotlin parts compiled
-   and tested locally; Android parts type-checked against stubs only. First CI build and bike
-   test pending.*
-2. **Route player core.** GPX import; route model (distance, elevation, smoothed grade);
-   position along the route from virtual distance; MapLibre map (OpenFreeMap tiles) and
-   elevation profile; resistance from the route's grade; ride screen; foreground service so
-   rides survive screen-off; automatic reconnect when the console sleeps and wakes.
+1. **Bike link (v0.1).** Connect, live data, resistance buttons, hand-set grade with physics
+   and auto resistance, log sharing, CI. *Status: done. Build 1 installed and tested on the
+   EB 900 on 29 November 2026: data, resistance changes and auto resistance all work.*
+2. **Route player core (v0.2, current).** *Done, pending CI and bike test:* console power;
+   faster init; automatic reconnect when the console sleeps and wakes; GPX import from any
+   file (kept in the app's storage, so it survives restarts, with progress saved every 10 s);
+   route model with resampled (10 m), smoothed (±60 m triangular) elevation and grade over
+   ±20 m, clamped to ±25 %; position along the route from virtual distance; elevation profile
+   with progress; resistance from the route's grade. *Still to do:* MapLibre map (OpenFreeMap
+   tiles); a proper ride screen; foreground service so rides survive screen-off and leaving
+   the app; a route library instead of the single current route.
 3. **Street-level photos.** `ImageryProvider` interface; Panoramax provider (no key); Mapillary
    provider (user's free token); prefetch and cache along the route; choose the image by
    position and heading; smooth crossfade/zoom player; map fallback where there is no coverage;
@@ -170,11 +217,16 @@ quiet overlay of 3–4 figures.
 
 ## 8. Open questions
 
-- Does this bike expose the Domyos service, FTMS, or both in its GATT table? (First log.)
-- Resistance range (15 or 32 levels?); do resistance commands work, and how fast?
-- Over FTMS: does it report power and resistance? Is simulation mode honoured?
-- Does the console behave well with the display packets?
-- How accurate is the power estimate?
+- Answered by the first log: the EB 900 has only the Domyos service (FTMS advertised, not
+  offered); 15 levels; resistance commands work within ~1.5 s.
+- Does the console's watt display match status bytes 4–5? How realistic is that power (a
+  power-meter comparison would settle it)?
+- What does the console show while connected? The app sends QZ's display and distance packets
+  with the console's own values; it could send virtual speed and distance instead.
+- Does the console relay a heart-rate strap or hand-grip pulse, in status byte 18 or through its
+  Heart Rate service? (Heart rate was 0 throughout the first ride.)
+- How quickly does the automatic reconnect catch the console after it wakes?
+- How do real GPX files from planners and recorded rides feel with the current smoothing?
 
 ## 9. Signing
 
@@ -184,13 +236,28 @@ use. Before distributing the app publicly, create a private key, store it as a G
 secret, and change `app/build.gradle.kts` to read it from there. Changing the key means
 uninstalling the old app once.
 
-## 10. First-test checklist (milestone 1)
+## 10. Test checklist (v0.2)
 
-1. Install the APK from the "latest" release; allow "Nearby devices".
-2. Force-stop E-Connected, Kinomap and QZ. Start pedalling.
-3. Bike tab → "Find my bike" → tap `Domyos-Bike-0148` (protocol: Automatic).
-4. Check speed, cadence, resistance and heart rate against the console.
-5. Tap resistance − / + and feel whether the bike changes.
-6. Switch on "Change resistance with the grade", move the grade slider, feel the change.
-7. Log tab → Share log (or Copy recent) and send it to Claude.
-8. Disconnect, choose the other protocol (Domyos or FTMS), repeat 3–7.
+1. Install the APK from the "latest" release (it installs over v0.1).
+2. Connect as before (protocol: Automatic). The init should now take ~5 s instead of ~10 s.
+3. Power: the figure should have no "≈" and should match the console's watt display.
+4. Stop pedalling until the console switches off (~15 s). The live screen should stay, with a
+   "console went to sleep" notice. Pedal again: the app should reconnect by itself.
+5. Bike tab → "Open GPX file" → pick a GPX (for example exported from komoot, gpx.studio or
+   brouter.de/brouter-web). Check name, length, climbing and the elevation profile.
+6. Switch on "Change resistance with the grade" and ride: the marker moves along the profile,
+   the grade follows the route, the resistance follows the grade.
+7. Close and reopen the app: the route and progress should still be there.
+8. Log tab → Share log and send it to Claude, together with the GPX file if anything looked
+   wrong with the route.
+
+## 11. Working on the code with Claude
+
+- The repository is public, so Claude can clone it in its sandbox and read the current code.
+  Committing needs write access (a fine-grained GitHub token for this one repository); without
+  it, Claude hands over a patch for `git am` or a zip of the changed files.
+- Claude's sandbox has no Android SDK and cannot reach Google's Maven repository, so it cannot
+  run Gradle. What it can do: compile the pure-Kotlin code and unit tests with `kotlinc` and run
+  the tests with a minimal JUnit stand-in, and type-check the non-UI Android code (BLE, view
+  model) against signature-only stubs. Compose UI code is only reviewed by eye; CI is the first
+  real compile, so a CI failure log is the expected feedback for UI changes.

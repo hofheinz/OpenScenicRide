@@ -152,6 +152,12 @@ object DomyosProtocol {
     data class Status(
         val speedKmh: Double,
         val cadenceRpm: Int,
+        /**
+         * Power as the console computes it from resistance and cadence (bytes 4–5). QZ ignores
+         * these bytes; on the EB 900 they are clearly watts, and the console's own speed is
+         * derived from them. 0 while the pedals stand still.
+         */
+        val consolePowerW: Int,
         val kcal: Int,
         val distanceKm: Double,
         val resistance: Int,
@@ -159,7 +165,13 @@ object DomyosProtocol {
         val button: Button,
     )
 
-    /** Parses a complete 26-byte status packet. */
+    /**
+     * Parses a complete 26-byte status packet. Layout as far as known (EB 900, firmware
+     * "3221_V1.0 21051101"): 3 cadence (again), 4–5 power W, 6–7 speed km/h × 10, 9 cadence,
+     * 10–11 kcal, 12–13 distance km × 10, 14 resistance, 18 heart rate, 20 unknown (climbs to
+     * about 0xc6 while pedalling, falls slowly when stopped; perhaps the generator voltage),
+     * 22 console button.
+     */
     fun parseStatus(packet: ByteArray): Status? {
         if (packet.size != 26) return null
         fun u(i: Int) = packet[i].toInt() and 0xFF
@@ -167,6 +179,7 @@ object DomyosProtocol {
         return Status(
             speedKmh = ((u(6) shl 8) or u(7)) / 10.0,
             cadenceRpm = u(9),
+            consolePowerW = (u(4) shl 8) or u(5),
             kcal = kcal,
             distanceKm = ((u(12) shl 8) or u(13)) / 10.0,
             resistance = u(14).coerceAtLeast(1),

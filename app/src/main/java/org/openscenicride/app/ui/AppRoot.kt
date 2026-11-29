@@ -76,7 +76,9 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
     }
 
     val status by vm.connection.status.collectAsStateWithLifecycle()
-    val keepAwake = status is BikeConnection.Status.Connected || status is BikeConnection.Status.Connecting
+    val keepAwake = status is BikeConnection.Status.Connected ||
+        status is BikeConnection.Status.Connecting ||
+        status is BikeConnection.Status.Reconnecting
     val view = LocalView.current
     DisposableEffect(keepAwake) {
         view.keepScreenOn = keepAwake

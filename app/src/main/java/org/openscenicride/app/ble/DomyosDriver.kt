@@ -34,6 +34,9 @@ class DomyosDriver(
     @Volatile private var startPressed = false
     @Volatile private var latest: DomyosProtocol.Status? = null
 
+    /** Set once the console has reported a plausible power figure; from then on it is trusted. */
+    private var consoleReportsPower = false
+
     private var writeCharacteristic: BluetoothGattCharacteristic? = null
     private var startedAtMs = 0L
     private var lastStatusLogMs = 0L
@@ -113,7 +116,12 @@ class DomyosDriver(
             var acknowledged = false
             for (attempt in 1..INIT_ATTEMPTS) {
                 for ((j, packet) in step.withIndex()) {
-                    acknowledged = writeChunk(packet, awaitResponse = j == step.lastIndex, logIt = true)
+                    acknowledged = writeChunk(
+                        packet,
+                        awaitResponse = j == step.lastIndex,
+                        logIt = true,
+                        timeoutMs = INIT_RESPONSE_TIMEOUT_MS,
+                    )
                 }
                 if (acknowledged) break
                 AppLog.w(TAG, "Init step ${index + 1}: no answer (attempt $attempt of $INIT_ATTEMPTS)")
@@ -133,7 +141,12 @@ class DomyosDriver(
         return answered
     }
 
-    private suspend fun writeChunk(chunk: ByteArray, awaitResponse: Boolean, logIt: Boolean): Boolean {
+    private suspend fun writeChunk(
+        chunk: ByteArray,
+        awaitResponse: Boolean,
+        logIt: Boolean,
+        timeoutMs: Long = RESPONSE_TIMEOUT_MS,
+    ): Boolean {
         val characteristic = writeCharacteristic ?: return false
         val waiter = if (awaitResponse) CompletableDeferred<Unit>().also { responseWaiter = it } else null
         if (logIt) AppLog.d(TAG, ">> ${chunk.toHex()}")
@@ -143,7 +156,7 @@ class DomyosDriver(
             return false
         }
         if (waiter == null) return true
-        val answered = withTimeoutOrNull(RESPONSE_TIMEOUT_MS) { waiter.await() } != null
+        val answered = withTimeoutOrNull(timeoutMs) { waiter.await() } != null
         responseWaiter = null
         return answered
     }
@@ -170,12 +183,21 @@ class DomyosDriver(
         }
         latest = status
         val cadence = status.cadenceRpm.toDouble()
+        if (!consoleReportsPower && status.consolePowerW in 1..MAX_PLAUSIBLE_WATTS) {
+            consoleReportsPower = true
+            AppLog.d(TAG, "The console reports power (${status.consolePowerW} W); using it instead of the estimate")
+        }
+        val power = if (consoleReportsPower) {
+            status.consolePowerW.coerceAtMost(MAX_PLAUSIBLE_WATTS).toDouble()
+        } else {
+            PowerEstimator.domyosWatts(status.resistance, maxLevel, cadence)
+        }
         onData(
             BikeData(
                 speedKmh = status.speedKmh,
                 cadenceRpm = cadence,
-                powerW = PowerEstimator.domyosWatts(status.resistance, maxLevel, cadence),
-                powerIsEstimated = true,
+                powerW = power,
+                powerIsEstimated = !consoleReportsPower,
                 resistanceLevel = status.resistance,
                 heartRateBpm = status.heartRate.takeIf { it > 0 },
                 distanceKm = status.distanceKm,
@@ -191,7 +213,13 @@ class DomyosDriver(
         private const val TICK_MS = 300L
         private const val DISPLAY_EVERY_TICKS = 3
         private const val RESPONSE_TIMEOUT_MS = 300L
-        private const val INIT_ATTEMPTS = 8
+
+        // The EB 900 usually answers within 120 ms but sometimes takes up to a second, and it
+        // never answers init step 6 (f0 ab). A longer wait with fewer attempts catches the slow
+        // answers and costs about 3 s on the dead step instead of the 6–7 s that 8 × 300 ms took.
+        private const val INIT_RESPONSE_TIMEOUT_MS = 600L
+        private const val INIT_ATTEMPTS = 3
+        private const val MAX_PLAUSIBLE_WATTS = 2500
         private const val STATUS_LOG_INTERVAL_MS = 1000L
     }
 }

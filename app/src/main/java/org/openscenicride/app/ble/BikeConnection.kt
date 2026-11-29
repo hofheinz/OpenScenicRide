@@ -2,9 +2,11 @@
 package org.openscenicride.app.ble
 
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGattService
 import android.bluetooth.BluetoothManager
 import android.content.Context
+import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -40,6 +42,11 @@ class BikeConnection(private val context: Context) {
             val resistanceRange: IntRange,
             val canSimulateGrade: Boolean,
         ) : Status
+        /**
+         * The bike was connected and dropped out, usually because the self-powered console went
+         * to sleep when the rider stopped pedalling. The app keeps trying until it is back.
+         */
+        data class Reconnecting(val last: Connected) : Status
         data class Failed(val message: String) : Status
     }
 
@@ -107,30 +114,86 @@ class BikeConnection(private val context: Context) {
         val device = adapter.getRemoteDevice(address)
         _data.value = BikeData()
 
+        // Once the bike has been ready, a lost connection is not the end of the session: the
+        // console sleeps about 15 s after the pedals stop and wakes when they turn again.
+        var lastReady: Status.Connected? = null
+        var lostSinceMs = 0L
+        while (true) {
+            try {
+                runConnection(device, name, protocol, reconnecting = lastReady) { ready ->
+                    lastReady = ready
+                    if (lostSinceMs != 0L) {
+                        AppLog.d(TAG, "Back after ${(SystemClock.elapsedRealtime() - lostSinceMs) / 1000} s")
+                    }
+                    lostSinceMs = 0L
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val ready = lastReady ?: throw e
+                if (!adapter.isEnabled) error("Bluetooth was turned off")
+                val now = SystemClock.elapsedRealtime()
+                if (lostSinceMs == 0L) {
+                    lostSinceMs = now
+                    AppLog.w(TAG, "${e.message} Reconnecting when the console wakes up.")
+                } else {
+                    AppLog.d(TAG, "Reconnect attempt failed: ${e.message}")
+                }
+                cleanUp()
+                _data.value = BikeData()
+                if (now - lostSinceMs > RECONNECT_GIVE_UP_MS) {
+                    error(
+                        "$name has been unreachable for ${RECONNECT_GIVE_UP_MS / 60_000} minutes. " +
+                            "Pedal to wake the console and connect again.",
+                    )
+                }
+                _status.value = Status.Reconnecting(ready)
+                delay(RETRY_DELAY_MS)
+            }
+        }
+    }
+
+    /**
+     * One connection from connect to loss. Returns only by throwing: when the link drops, when
+     * something fails, or when the session is cancelled. While [reconnecting], it makes a single
+     * connection attempt and leaves the status alone until the bike is ready again.
+     */
+    private suspend fun runConnection(
+        device: BluetoothDevice,
+        name: String,
+        protocol: Protocol,
+        reconnecting: Status.Connected?,
+        onReady: (Status.Connected) -> Unit,
+    ) {
+        val attempts = if (reconnecting == null) CONNECT_ATTEMPTS else 1
         var connected: GattClient? = null
-        for (attempt in 1..CONNECT_ATTEMPTS) {
-            _status.value = Status.Connecting(
-                name,
-                if (attempt == 1) "Connecting…" else "Connecting, attempt $attempt of $CONNECT_ATTEMPTS…",
-            )
+        for (attempt in 1..attempts) {
+            if (reconnecting == null) {
+                _status.value = Status.Connecting(
+                    name,
+                    if (attempt == 1) "Connecting…" else "Connecting, attempt $attempt of $CONNECT_ATTEMPTS…",
+                )
+            }
             val candidate = GattClient(context, device)
             if (candidate.connect()) {
                 connected = candidate
                 break
             }
             candidate.close()
-            delay(RETRY_DELAY_MS)
+            if (attempt < attempts) delay(RETRY_DELAY_MS)
         }
         val c = connected ?: error(
             "Could not connect to $name. Keep pedalling so the console stays on, and close other apps that use the bike.",
         )
         client = c
 
-        _status.value = Status.Connecting(name, "Reading the bike's services…")
+        if (reconnecting == null) _status.value = Status.Connecting(name, "Reading the bike's services…")
         delay(SETTLE_DELAY_MS)
         val services = c.discoverServices() ?: error("The bike did not list its services")
-        logServices(services)
-        logDeviceInfo(c)
+        if (reconnecting == null) {
+            logServices(services)
+            logDeviceInfo(c)
+        }
 
         val hasDomyos = services.any { it.uuid == DomyosProtocol.SERVICE }
         val hasFtms = services.any { it.uuid == Uuids.FTMS_SERVICE }
@@ -140,7 +203,12 @@ class BikeConnection(private val context: Context) {
             Protocol.DOMYOS ->
                 if (hasDomyos) DomyosDriver(c) else error("$name does not offer the Domyos protocol. Try FTMS.")
             Protocol.FTMS ->
-                if (hasFtms) FtmsDriver(c, name) else error("$name does not offer FTMS. Try the Domyos protocol.")
+                if (hasFtms) {
+                    FtmsDriver(c, name)
+                } else {
+                    // The Domyos EB 900 advertises FTMS but has no FTMS service once connected.
+                    error("$name does not offer FTMS, even if it advertises it. Use Automatic or Domyos.")
+                }
             Protocol.AUTO -> when {
                 hasDomyos -> DomyosDriver(c)
                 hasFtms -> FtmsDriver(c, name)
@@ -149,17 +217,19 @@ class BikeConnection(private val context: Context) {
         }
         driver = d
         AppLog.d(TAG, "Using ${d.label}")
-        _status.value = Status.Connecting(name, "Starting ${d.label}…")
+        if (reconnecting == null) _status.value = Status.Connecting(name, "Starting ${d.label}…")
 
         coroutineScope {
             launch {
                 c.state.first { it == GattClient.State.DISCONNECTED }
-                error("The connection to $name was lost. Pedal to wake the console and connect again.")
+                error("The connection to $name was lost.")
             }
             d.run(
                 onReady = {
                     AppLog.d(TAG, "Ready: resistance ${d.resistanceRange}, grade simulation ${d.canSimulateGrade}")
-                    _status.value = Status.Connected(name, d.label, d.resistanceRange, d.canSimulateGrade)
+                    val ready = Status.Connected(name, d.label, d.resistanceRange, d.canSimulateGrade)
+                    onReady(ready)
+                    _status.value = ready
                 },
                 onData = { _data.value = it },
             )
@@ -202,5 +272,6 @@ class BikeConnection(private val context: Context) {
         private const val CONNECT_ATTEMPTS = 3
         private const val RETRY_DELAY_MS = 1500L
         private const val SETTLE_DELAY_MS = 400L
+        private const val RECONNECT_GIVE_UP_MS = 20 * 60_000L
     }
 }
