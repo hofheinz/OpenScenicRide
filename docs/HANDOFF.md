@@ -26,7 +26,8 @@ of a route, moving to another spot during a ride, and a forward zoom between pho
 OK except "Longest first" still not sorting by the shown length. Build 12 fixes that and adds
 riding in the background (section 5h) and smoother photo/map gaps. Build 13 adds offline
 photos for favourites (section 5i). Both tested OK. Build 14 adds KartaView as a second
-photo source (section 5j); pending test.
+photo source (section 5j); its searches failed with HTTP 404 (KartaView moved its API).
+Build 15 uses the new address; pending test.
 
 ## 1. Goal
 
@@ -427,7 +428,7 @@ the way, from one camera, in one light. It complements planned routes; it does n
 - `imagery/KartaViewProvider.kt` (parsing unit-tested). KartaView (Grab; CC BY-SA 4.0; mostly
   phone photos from car dashboards) is used exactly as the OSM iD editor uses it
   (`modules/services/kartaview.ts` in openstreetmap/iD, fetched from GitHub as the reference):
-  `POST https://kartaview.org/1.0/list/nearby-photos/`, form fields `ipp` (≤ 1000), `page`,
+  `POST <api>/1.0/list/nearby-photos/`, form fields `ipp` (≤ 1000), `page`,
   `bbTopLeft` ("maxLat,minLon"), `bbBottomRight` ("minLat,maxLon"); answer
   `currentPageItems[]` with string fields `id`, `lat`, `lng`, `heading`, `shot_date`
   ("2017-09-24 23:58:07", no zone) or `date_added`, `username`, `name` (storage path),
@@ -437,6 +438,15 @@ the way, from one camera, in one light. It complements planned routes; it does n
   needs authentication and is not used. No keyless one-sequence call is relied on: a sequence is
   loaded by paging the area where it was seen (+3 km) and keeping its photos. Ids are prefixed
   "kartaview:" so they never clash with Panoramax ids.
+- API address (build 15): `https://kartaview.org/1.0/…` answers HTTP 404 since about October
+  2026 (KartaView issue kartaview/openstreetcam.org#407, still open in November 2026). A
+  KartaView staff member's fix for iD (openstreetmap/iD pull request 13294, 27 Nov 2026, not
+  yet merged then) moves to `https://api.kartaview.org`, same path and fields, reported to
+  answer with 1000 photos. The app tries api.kartaview.org first, then kartaview.org,
+  remembers the one that answered, and reports the new address's error if both fail. Photo
+  addresses are unchanged; iD issue 10927 found that the `lth` thumbnails often 404 while the
+  full photos (`name`, which the app uses) load. KartaView's service has been unreliable in
+  2025–2026 (several community reports), so it stays a second source.
 - 360°: KartaView does not flag panoramas; an image from there exactly 2:1 is treated as one
   (`PanoramaCrop.isPanorama`).
 - Where it is used: the ride search ("Photos from": Both / Panoramax / KartaView, remembered;
@@ -573,7 +583,7 @@ use. Before distributing the app publicly, create a private key, store it as a G
 secret, and change `app/build.gradle.kts` to read it from there. Changing the key means
 uninstalling the old app once.
 
-## 10. Test checklist (v0.3, build 14: KartaView)
+## 10. Test checklist (v0.3, build 15: KartaView at its new address)
 
 1. Rides → Find, "Photos from: Both": cards say "Panoramax" or "KartaView". Try "KartaView"
    alone near Haiger and near a city you know has KartaView photos.

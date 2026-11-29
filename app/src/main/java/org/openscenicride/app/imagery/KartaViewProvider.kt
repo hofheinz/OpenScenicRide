@@ -3,18 +3,24 @@ package org.openscenicride.app.imagery
 
 import org.openscenicride.app.util.Json
 import org.openscenicride.app.util.Http
+import org.openscenicride.app.util.HttpStatusException
 import org.openscenicride.app.util.arr
 import org.openscenicride.app.util.str
 import java.util.Locale
 
 /**
  * KartaView (formerly OpenStreetCam): open street photos, CC BY-SA 4.0, mostly from phones on
- * car dashboards. Its 1.0 API needs no key. Used exactly as the OpenStreetMap iD editor uses it
- * (modules/services/kartaview.ts): `POST https://kartaview.org/1.0/list/nearby-photos/` with the
+ * car dashboards. Its 1.0 API needs no key. Used as the OpenStreetMap iD editor uses it
+ * (modules/services/kartaview.ts): `POST <api>/1.0/list/nearby-photos/` with the
  * form fields `ipp` (page size, at most 1000), `page`, `bbTopLeft` ("lat,lon" of the north-west
  * corner) and `bbBottomRight`; the answer's `currentPageItems` hold the photos, numbers as
  * strings. A photo's `name` is a storage path; `kartaview.org/storageN/…` is served from
  * `storageN.openstreetcam.org/…`.
+ *
+ * The API moved: `kartaview.org/1.0/…` answers 404 since about October 2026 (KartaView issue
+ * openstreetcam.org#407); KartaView's own fix for iD (iD pull request 13294, November 2026)
+ * uses `https://api.kartaview.org`. Both are tried, the new one first, and the one that
+ * answers is remembered. Photo addresses are unchanged.
  *
  * There is no keyless call for one sequence that iD relies on, so [sequence] pages through
  * the area and keeps that sequence's photos. Ids get a "kartaview:" prefix so they can never
@@ -22,7 +28,8 @@ import java.util.Locale
  */
 class KartaViewProvider(
     private val userAgent: String,
-    private val baseUrl: String = DEFAULT_BASE_URL,
+    /** API addresses to try, in order (after the one that worked last). */
+    private val baseUrls: List<String> = API_BASE_URLS,
 ) : ImageryProvider {
 
     override val name: String = NAME
@@ -50,12 +57,31 @@ class KartaViewProvider(
             "bbTopLeft" to "${f(box.north)},${f(box.west)}",
             "bbBottomRight" to "${f(box.south)},${f(box.east)}",
         )
-        return parseNearby(Http.postForm("$baseUrl/1.0/list/nearby-photos/", form, userAgent))
+        val order = (listOfNotNull(workingBase) + baseUrls).distinct()
+        var first: Exception? = null // reported if all fail: the preferred address's error
+        for (base in order) {
+            try {
+                val photos = parseNearby(Http.postForm("$base/1.0/list/nearby-photos/", form, userAgent))
+                workingBase = base
+                return photos
+            } catch (e: HttpStatusException) {
+                // 404: the API is not (or no longer) at this address; others: try the next one too.
+                if (first == null) first = e
+            } catch (e: javax.net.ssl.SSLException) {
+                // A certificate for another name, as on an old KartaView host.
+                if (first == null) first = e
+            }
+        }
+        throw first ?: java.io.IOException("KartaView: no API address to try")
     }
 
     companion object {
         const val NAME = "KartaView"
-        const val DEFAULT_BASE_URL = "https://kartaview.org"
+        val API_BASE_URLS = listOf("https://api.kartaview.org", "https://kartaview.org")
+
+        /** The API address that answered last, shared by all instances. */
+        @Volatile
+        private var workingBase: String? = null
         const val LICENSE = "CC-BY-SA-4.0"
         private const val PREFIX = "kartaview:"
         private const val MAX_PAGE_SIZE = 1000
