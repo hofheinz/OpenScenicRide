@@ -36,6 +36,13 @@ To build locally, open the project in Android Studio, or run:
 The APK ends up in `app/build/outputs/apk/release/`. Unit tests run with
 `./gradlew testReleaseUnitTest`.
 
+## Sample route
+
+[`samples/test-hills.gpx`](samples/test-hills.gpx) is a synthetic 8 km course with known grades
+(flat, 3 %, 6 %, 9 %, flat, −5 %, rolling ±3 %, flat) for checking that the resistance follows
+the route. It is not a real road. On the phone, open it on GitHub, tap "Download raw file", and
+open it in the app with "Open GPX file".
+
 ## Reporting problems
 
 Open the **Log** tab in the app and tap **Share log**. The log lists the bike's Bluetooth

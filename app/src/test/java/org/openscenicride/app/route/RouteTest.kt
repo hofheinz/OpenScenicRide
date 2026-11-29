@@ -5,6 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import kotlin.math.abs
 
 class RouteTest {
@@ -165,5 +166,24 @@ class RouteTest {
         assertEquals(route.at(0.0).elevationM, profile.first(), 1e-9)
         assertEquals(route.at(route.lengthM).elevationM, profile.last(), 1e-9)
         assertTrue(profile.last() > profile.first())
+    }
+
+    @Test
+    fun sampleTestHillsHaveTheirDesignedGrades() {
+        // Gradle runs unit tests in the module directory (app/); the sample lives at the root.
+        val file = listOf("../samples/test-hills.gpx", "samples/test-hills.gpx").map(::File).first { it.exists() }
+        val route = Route.fromGpx(file.readBytes(), "unused")
+        assertEquals("Test hills (synthetic)", route.name)
+        assertEquals(8000.0, route.lengthM, 10.0)
+        val expected = mapOf(
+            500.0 to 0.0, 1500.0 to 3.0, 2250.0 to 6.0, 2750.0 to 9.0,
+            3250.0 to 0.0, 4250.0 to -5.0, 7500.0 to 0.0,
+        )
+        for ((d, grade) in expected) assertEquals("grade at $d m", grade, route.at(d).gradePercent, 0.1)
+        // The ±3 % waves come out a little softer after smoothing.
+        assertTrue(route.at(5125.0).gradePercent in 2.5..3.0)
+        assertTrue(route.at(5375.0).gradePercent in -3.0..-2.5)
+        assertEquals(450.0 + 105.0, route.maxElevationM, 1.0)
+        assertTrue(route.totalAscentM in 115.0..130.0)
     }
 }

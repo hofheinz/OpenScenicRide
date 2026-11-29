@@ -179,6 +179,10 @@ app/src/main/java/org/openscenicride/app/
   log/                         AppLog (in-app log), LogExport (share file / copy)
   ui/                          MainViewModel, AppRoot, BikeScreens, RouteViews (route panel and
                                elevation profile), LogScreen, theme/
+samples/
+  test-hills.gpx               Synthetic 8 km course with known grades (not a real road; it
+                               starts at 0° N 0° E), used by RouteTest and for bike tests
+  make_test_hills.py           Generates it
 app/src/test/                  JUnit tests, run by CI after each build
 .github/workflows/build.yml    Builds the APK, publishes the "latest" release, runs tests
 ```
@@ -243,10 +247,17 @@ uninstalling the old app once.
 3. Power: the figure should have no "≈" and should match the console's watt display.
 4. Stop pedalling until the console switches off (~15 s). The live screen should stay, with a
    "console went to sleep" notice. Pedal again: the app should reconnect by itself.
-5. Bike tab → "Open GPX file" → pick a GPX (for example exported from komoot, gpx.studio or
-   brouter.de/brouter-web). Check name, length, climbing and the elevation profile.
+5. Download the sample course on the phone: open
+   <https://github.com/hofheinz/OpenScenicRide/blob/main/samples/test-hills.gpx> and tap the
+   "Download raw file" button. Then Bike tab → "Open GPX file" → pick `test-hills.gpx` from
+   Downloads. It should show "Test hills (synthetic)", 8.0 km, about 120 m of climbing.
 6. Switch on "Change resistance with the grade" and ride: the marker moves along the profile,
-   the grade follows the route, the resistance follows the grade.
+   the grade follows the route, the resistance follows the grade. With the flat-road level at
+   5, the course should give: 0–1 km flat, level 5; 1–2 km 3 %, level 8; 2–2.5 km 6 %,
+   level 11; 2.5–3 km 9 %, level 14; 3–3.5 km flat, level 5; 3.5–5 km −5 %, level 1;
+   5–7 km waves of about ±3 %, levels 2–8; 7–8 km flat, level 5. Grade changes are smoothed
+   over about ±60 m, so each change starts a little before the boundary. Then try a real
+   GPX (komoot, gpx.studio, brouter.de/brouter-web).
 7. Close and reopen the app: the route and progress should still be there.
 8. Log tab → Share log and send it to Claude, together with the GPX file if anything looked
    wrong with the route.
@@ -254,8 +265,13 @@ uninstalling the old app once.
 ## 11. Working on the code with Claude
 
 - The repository is public, so Claude can clone it in its sandbox and read the current code.
-  Committing needs write access (a fine-grained GitHub token for this one repository); without
-  it, Claude hands over a patch for `git am` or a zip of the changed files.
+  Committing needs write access: the owner gives Claude a fine-grained GitHub token limited to
+  this repository (Contents: read and write; add Workflows only for changes under
+  `.github/workflows`) with a short expiry, and revokes it after the session. A token is
+  needed again in each new chat. Without one, Claude hands over a patch for `git am` or a zip
+  of the changed files.
+- After pushing, Claude can follow the CI run through the GitHub API (the repository is public)
+  and fix a failed build in the same session, if the failure is visible from there.
 - Claude's sandbox has no Android SDK and cannot reach Google's Maven repository, so it cannot
   run Gradle. What it can do: compile the pure-Kotlin code and unit tests with `kotlinc` and run
   the tests with a minimal JUnit stand-in, and type-check the non-UI Android code (BLE, view
