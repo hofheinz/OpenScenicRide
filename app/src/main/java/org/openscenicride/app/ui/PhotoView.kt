@@ -2,6 +2,8 @@
 package org.openscenicride.app.ui
 
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -46,24 +48,40 @@ fun StreetPhoto(
     headingDeg: Double,
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 16.dp,
+    /**
+     * For the ride view: how far along its stretch a photo is (0 to 1); the photo shown zooms in
+     * gently with it, as if moving forward, until the next photo fades in. Null: no zoom.
+     */
+    zoomFraction: ((StreetImage) -> Float)? = null,
 ) {
     var shown by remember { mutableStateOf<Shown?>(null) }
     var failed by remember { mutableStateOf(false) }
+    val zoom = remember { Animatable(0f) }
+    val zoomTarget = shown?.let { zoomFraction?.invoke(it.photo) } ?: 0f
     LaunchedEffect(photo.id) {
         val url = photo.sdUrl ?: photo.thumbUrl
         val bitmap = url?.let { loader.load(it) }
         if (bitmap != null) {
-            shown = Shown(photo, bitmap.asImageBitmap(), headingDeg)
+            // The outgoing photo keeps its zoom while it fades; the new one starts where it should.
+            shown?.frozenZoom = zoom.value
+            val next = Shown(photo, bitmap.asImageBitmap(), headingDeg)
+            zoom.snapTo(zoomFraction?.invoke(photo) ?: 0f)
+            shown = next
             failed = false
         } else {
             failed = true
         }
     }
+    // Progress arrives a few times a second; glide between the steps.
+    LaunchedEffect(zoomTarget) { zoom.animateTo(zoomTarget, tween(ZOOM_STEP_MS, easing = LinearEasing)) }
     Box(modifier.clip(RoundedCornerShape(cornerRadius)).background(Color.Black)) {
         Crossfade(targetState = shown, animationSpec = tween(450), label = "street-photo") { current ->
             if (current != null) {
                 // Each photo keeps the direction it was loaded for, also while it fades out.
-                Canvas(Modifier.fillMaxSize()) { drawStreetPhoto(current.image, current.photo, current.headingDeg) }
+                Canvas(Modifier.fillMaxSize()) {
+                    val fraction = if (zoomFraction == null) 0f else if (current === shown) zoom.value else current.frozenZoom
+                    drawStreetPhoto(current.image, current.photo, current.headingDeg, 1f + MAX_FORWARD_ZOOM * fraction)
+                }
             }
         }
         if (shown == null || failed) {
@@ -78,16 +96,23 @@ fun StreetPhoto(
 
 
 
-private class Shown(val photo: StreetImage, val image: ImageBitmap, val headingDeg: Double)
+private class Shown(val photo: StreetImage, val image: ImageBitmap, val headingDeg: Double) {
+    var frozenZoom: Float = 0f
+}
 
-private fun DrawScope.drawStreetPhoto(image: ImageBitmap, photo: StreetImage, headingDeg: Double) {
+/** How much a photo zooms in over its stretch in the ride view (0.18 = 18 %). */
+private const val MAX_FORWARD_ZOOM = 0.18f
+private const val ZOOM_STEP_MS = 260
+
+private fun DrawScope.drawStreetPhoto(image: ImageBitmap, photo: StreetImage, headingDeg: Double, scale: Float = 1f) {
     val dstW = size.width.roundToInt()
     val dstH = size.height.roundToInt()
     if (dstW <= 0 || dstH <= 0) return
     val aspect = dstW.toDouble() / dstH
     if (photo.isPanorama) {
+        // Zooming in on a panorama is a narrower window.
         val strips = PanoramaCrop.forPanorama(
-            image.width, image.height, headingDeg, photo.azimuthDeg ?: headingDeg, PANORAMA_FOV_DEG, aspect,
+            image.width, image.height, headingDeg, photo.azimuthDeg ?: headingDeg, PANORAMA_FOV_DEG / scale, aspect,
         )
         var x = 0
         strips.forEachIndexed { i, s ->
@@ -103,7 +128,11 @@ private fun DrawScope.drawStreetPhoto(image: ImageBitmap, photo: StreetImage, he
             x += w
         }
     } else {
-        val s = PanoramaCrop.forFlat(image.width, image.height, aspect)
+        val full = PanoramaCrop.forFlat(image.width, image.height, aspect)
+        // Zooming in on a flat photo is a smaller crop around its centre, where the road leads.
+        val w = (full.srcWidth / scale).roundToInt().coerceAtLeast(1)
+        val h = (full.srcHeight / scale).roundToInt().coerceAtLeast(1)
+        val s = full.copy(srcLeft = full.srcLeft + (full.srcWidth - w) / 2, srcTop = full.srcTop + (full.srcHeight - h) / 2, srcWidth = w, srcHeight = h)
         drawImage(
             image,
             srcOffset = IntOffset(s.srcLeft, s.srcTop),

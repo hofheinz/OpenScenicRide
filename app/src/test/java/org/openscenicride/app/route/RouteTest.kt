@@ -204,4 +204,18 @@ class RouteTest {
         }
         assertTrue("steepest grade $steepest %", steepest < 12.0)
     }
+
+    @Test
+    fun aSliceIsTheSectionBetweenTwoDistances() {
+        val route = Route.fromPoints("Climb", straightClimb(200, 6.0))
+        val slice = route.slice(500.0, 1500.0)
+        val part = Route.fromPoints("Part", slice)
+        assertEquals(1000.0, part.lengthM, 2.0)
+        assertEquals(route.at(500.0).lat, slice.first().lat, 1e-9)
+        assertEquals(route.at(1500.0).lat, slice.last().lat, 1e-9)
+        assertEquals(route.at(500.0).elevationM, slice.first().ele!!, 1e-6)
+        assertEquals(6.0, part.at(500.0).gradePercent, 0.1)
+        // Out-of-range values are clamped to the route.
+        assertEquals(route.lengthM, Route.fromPoints("All", route.slice(-50.0, 1e9)).lengthM, 2.0)
+    }
 }

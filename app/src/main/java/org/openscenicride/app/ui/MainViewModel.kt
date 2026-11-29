@@ -32,6 +32,7 @@ import org.openscenicride.app.imagery.GeoBox
 import org.openscenicride.app.imagery.PanoramaxProvider
 import org.openscenicride.app.imagery.PhotoCoverage
 import org.openscenicride.app.imagery.PhotoLoader
+import org.openscenicride.app.imagery.RideFrames
 import org.openscenicride.app.imagery.Sequences
 import org.openscenicride.app.imagery.StreetImage
 import org.openscenicride.app.library.RideLibrary
@@ -144,7 +145,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * What is known about a sequence's length beyond the search sample: the catalogue's own
      * figures, and the length of the stretch that would actually be ridden once it was loaded.
      */
-    data class SequenceDetail(val lengthKm: Double? = null, val photoCount: Int? = null, val rideLengthM: Double? = null)
+    data class SequenceDetail(
+        val lengthKm: Double? = null,
+        val photoCount: Int? = null,
+        val rideLengthM: Double? = null,
+        /** The whole sequence lies within the search area, so its catalogue length is the ride's. */
+        val wholeInArea: Boolean = false,
+    )
 
     /** A sequence loaded for a look before riding it. */
     data class PreviewState(
@@ -345,6 +352,48 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return route
     }
 
+    /**
+     * Makes the section from [fromM] to [toM] of the current route a route of its own: written as
+     * GPX, kept in the history (the full route stays there too), with the same photos.
+     */
+    fun trimRoute(fromM: Double, toM: Double) {
+        val route = _ride.value.route ?: return
+        if (toM - fromM < Route.MIN_LENGTH_M) return
+        val photos = routeImages.takeIf { it.isNotEmpty() }
+        viewModelScope.launch {
+            try {
+                val fromKm = (fromM / 1000).fmt(1)
+                val toKm = (toM / 1000).fmt(1)
+                val baseName = route.name.replace(Regex(" \\(km [0-9.]+–[0-9.]+\\)$"), "")
+                val name = "$baseName (km $fromKm–$toKm)"
+                val gpx = withContext(Dispatchers.Default) {
+                    GpxWriter.write(name, "Section km $fromKm–$toKm of “${route.name}”.", route.slice(fromM, toM)).toByteArray()
+                }
+                val old = routeKey?.let { key -> _library.value.firstOrNull { it.id == key } }
+                AppLog.d(TAG, "Route shortened to km $fromKm–$toKm")
+                installRoute(gpx, name, photos = photos, details = { r ->
+                    (old?.details ?: RideLibrary.Details(name, RideLibrary.SOURCE_FILE, 0.0, 0.0))
+                        .copy(name = name, lengthM = r.lengthM, ascentM = r.totalAscentM)
+                })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.e(TAG, "Could not shorten the route", e)
+                _ride.update { it.copy(error = "Could not shorten the route: ${e.message}") }
+            }
+        }
+    }
+
+    /** Puts the rider at [distanceM] along the route (before or during a ride). */
+    fun jumpTo(distanceM: Double) {
+        val route = _ride.value.route ?: return
+        val d = distanceM.coerceIn(0.0, route.lengthM)
+        _ride.update { it.copy(progressM = d) }
+        saveProgress(d)
+        followRoute(route, d)
+        AppLog.d(TAG, "Moved to ${(d / 1000).fmt(2)} km")
+    }
+
     fun restartRoute() {
         val route = _ride.value.route ?: return
         _ride.update { it.copy(progressM = 0.0) }
@@ -528,7 +577,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     return@launch
                 }
                 val all = withContext(Dispatchers.Default) {
-                    Sequences.summarise(found.values, place.lat, place.lon).filter { it.estimatedLengthM >= MIN_SEQUENCE_SEEN_M }
+                    // Sampled photos of one sequence are often a cell apart; count gaps that size.
+                    Sequences.summarise(found.values, place.lat, place.lon, sampleMaxGapM = maxOf(2000.0, 2 * cellM))
+                        .filter { it.estimatedLengthM >= MIN_SEQUENCE_SEEN_M }
                 }
                 val (scattered, summaries) = all.partition { it.scattered }
                 for (sq in scattered) {
@@ -551,9 +602,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val listed = summaries.take(MAX_SEQUENCES_LISTED)
                 val known = _rides.value.details
-                // Load sequences within the search area plus a margin (at least 5 km), so a ride
-                // stays near the place even when its sequence goes on for hundreds of kilometres.
-                val loadRadiusM = radiusM + maxOf(5000.0, radiusM)
+                // Load sequences within the area searched (plus 1 km), so a ride stays near the place
+                // even when its sequence goes on for hundreds of kilometres, and so the length
+                // estimate (made from the same area) matches the ride.
+                val loadRadiusM = radiusM + LOAD_MARGIN_M
                 val dLat = loadRadiusM / 111_195.0
                 val dLon = loadRadiusM / (111_195.0 * kotlin.math.cos(Math.toRadians(place.lat)))
                 val area = GeoBox(place.lon - dLon, place.lat - dLat, place.lon + dLon, place.lat + dLat)
@@ -561,7 +613,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     place = place, sequences = listed, searched = true, details = known,
                     area = area, scatteredHidden = scattered.size,
                 )
-                fetchSequenceDetails(listed)
+                fetchSequenceDetails(listed, area)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -575,7 +627,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * Asks the catalogue for each listed sequence's metadata, a few at a time, so the list can
      * show real lengths instead of estimates. Best effort: failures only leave the estimate.
      */
-    private fun fetchSequenceDetails(listed: List<Sequences.Summary>) {
+    private fun fetchSequenceDetails(listed: List<Sequences.Summary>, area: GeoBox) {
         viewModelScope.launch {
             val provider = PanoramaxProvider(userAgent = USER_AGENT)
             val permits = Semaphore(PHOTO_PARALLEL_REQUESTS)
@@ -592,9 +644,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                 }
                                 if (info.lengthKm != null || info.photoCount != null) {
                                     found.incrementAndGet()
+                                    val e = info.extent
+                                    val inside = e != null && e.west >= area.west && e.east <= area.east &&
+                                        e.south >= area.south && e.north <= area.north
                                     _rides.update { state ->
                                         val old = state.details[summary.id] ?: SequenceDetail()
-                                        val new = old.copy(lengthKm = info.lengthKm, photoCount = info.photoCount)
+                                        val new = old.copy(lengthKm = info.lengthKm, photoCount = info.photoCount, wholeInArea = inside)
                                         state.copy(details = state.details + (summary.id to new))
                                     }
                                 }
@@ -864,12 +919,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     val bytes = rideLibrary.gpx(entry.id) ?: error("The ride's route file is missing")
                     val route = Route.fromGpx(bytes, entry.details.name)
                     val photos = rideLibrary.photos(entry.id).orEmpty()
-                    if (entry.details.sequenceId != null && photos.isNotEmpty()) {
-                        val run = Sequences.longestRun(photos)
-                        Triple(run, Sequences.frames(run, spacingM = PREVIEW_FRAME_SPACING_M), Sequences.ridePath(photos))
-                    } else {
-                        Triple(photos, Sequences.framesAlongRoute(route, photos, PREVIEW_FRAME_SPACING_M), route.pathPoints())
-                    }
+                    // Along the stored route, so a shortened ride previews just its section.
+                    Triple(photos, Sequences.framesAlongRoute(route, photos, PREVIEW_FRAME_SPACING_M), route.pathPoints())
                 }
                 val (run, frames, path) = ready
                 _rides.update {
@@ -913,26 +964,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------------------------------------------------------------------- ride view
 
-    /** Photos for the ride view: one frame every [RIDE_FRAME_SPACING_M] along the route. */
-    class RideFrames(val routeKey: String, val photos: List<StreetImage>, val frames: List<Sequences.Frame>) {
-        /**
-         * The frame to show at [distanceM], or null where the route has no photo nearby (the
-         * ride view then shows the map).
-         */
-        fun at(distanceM: Double): Sequences.Frame? {
-            if (frames.isEmpty()) return null
-            var lo = 0
-            var hi = frames.size - 1
-            if (frames[0].distanceM > distanceM + RIDE_FRAME_SPACING_M / 2) return null
-            while (lo < hi) {
-                val mid = (lo + hi + 1) ushr 1
-                if (frames[mid].distanceM <= distanceM + RIDE_FRAME_SPACING_M / 2) lo = mid else hi = mid - 1
-            }
-            val f = frames[lo]
-            return if (distanceM - f.distanceM > RIDE_FRAME_GAP_M) null else f
-        }
-    }
-
     private val _rideFrames = MutableStateFlow<RideFrames?>(null)
     val rideFrames: StateFlow<RideFrames?> = _rideFrames.asStateFlow()
 
@@ -951,13 +982,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun updateRideFrames(route: Route, photos: List<StreetImage>, key: String) {
         val frames = withContext(Dispatchers.Default) {
-            Sequences.framesAlongRoute(route, photos, RIDE_FRAME_SPACING_M, skipRepeats = false)
+            Sequences.framesAlongRoute(route, photos, RideFrames.SPACING_M, skipRepeats = false)
         }
         if (routeKey != key) return
         _rideFrames.value = RideFrames(key, photos, frames)
         AppLog.d(
             TAG,
-            "Ride view: photo frames along ${(frames.size * RIDE_FRAME_SPACING_M / 1000).fmt(1)} of " +
+            "Ride view: photo frames along ${(frames.size * RideFrames.SPACING_M / 1000).fmt(1)} of " +
                 "${(route.lengthM / 1000).fmt(1)} km",
         )
     }
@@ -1150,9 +1181,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private const val MAX_GPX_BYTES = 30_000_000
         private const val GRADE_CHANGE_THRESHOLD = 0.1
         private const val PROGRESS_SAVE_INTERVAL_MS = 10_000L
-        const val RIDE_FRAME_SPACING_M = 10.0
-        /** Further than this past the last photo frame, the ride view shows the map instead. */
-        const val RIDE_FRAME_GAP_M = 25.0
+        /** Margin around the search area within which sequences are loaded. */
+        private const val LOAD_MARGIN_M = 1000.0
+
         private const val PHOTO_PARALLEL_REQUESTS = 3
         private const val PHOTO_SEARCH_LIMIT = 1000
         private const val PREVIEW_FRAME_SPACING_M = 30.0

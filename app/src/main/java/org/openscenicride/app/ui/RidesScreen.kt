@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -274,11 +275,14 @@ private fun SequenceCard(
 ) {
     val colors = MaterialTheme.colorScheme
     Panel {
-        Text(
-            (if (favorite) "★ " else "") +
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
                 "${lengthLabel(detail, sequence)} · ${(sequence.distanceFromCentreM / 1000).format(1)} km away",
-            style = MaterialTheme.typography.titleMedium,
-        )
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f),
+            )
+            StarButton(favorite, enabled = enabled, onClick = onFavorite)
+        }
         val kind = when {
             sequence.panoramaShare >= 0.5 -> "360° photos"
             sequence.panoramaShare > 0.0 -> "some 360° photos"
@@ -300,9 +304,6 @@ private fun SequenceCard(
             OutlinedButton(onClick = onPreview, enabled = enabled) { Text("Preview", maxLines = 1) }
             Button(onClick = onRide, enabled = enabled) {
                 Text(if (building) "Building…" else "Ride this", maxLines = 1)
-            }
-            TextButton(onClick = onFavorite, enabled = enabled) {
-                Text(if (favorite) "★ Favourite" else "☆ Favourite", maxLines = 1)
             }
         }
     }
@@ -330,7 +331,7 @@ private fun RideList(
     )
     if (entries.isEmpty()) {
         Text(
-            if (favoritesView) "No favourites yet. Mark a ride in the history with “☆ Favourite”." else "No rides yet.",
+            if (favoritesView) "No favourites yet. Tap the ☆ on a ride (in the search, a preview or the history)." else "No rides yet.",
             style = MaterialTheme.typography.bodyMedium,
         )
         return
@@ -372,7 +373,10 @@ private fun RideCard(
     val colors = MaterialTheme.colorScheme
     val d = entry.details
     Panel {
-        Text((if (entry.favorite) "★ " else "") + d.name, style = MaterialTheme.typography.titleMedium, maxLines = 2)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(d.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, modifier = Modifier.weight(1f))
+            StarButton(entry.favorite, onClick = onFavorite)
+        }
         val travel = d.travel?.let { name -> Sequences.Travel.entries.firstOrNull { it.name == name } }
         Text(
             listOfNotNull(
@@ -390,11 +394,20 @@ private fun RideCard(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedButton(onClick = onPreview, enabled = enabled) { Text("Preview") }
             Button(onClick = onRide, enabled = enabled) { Text(if (building) "Opening…" else "Ride") }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = onFavorite) { Text(if (entry.favorite) "★ Favourite" else "☆ Favourite") }
             TextButton(onClick = onDelete, enabled = enabled) { Text("Remove") }
         }
+    }
+}
+
+/** A large star: filled for favourites. Big enough to hit on a bike. */
+@Composable
+internal fun StarButton(favorite: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+    TextButton(onClick = onClick, enabled = enabled) {
+        Text(
+            if (favorite) "★" else "☆",
+            fontSize = 30.sp,
+            color = if (favorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -531,7 +544,9 @@ private fun PreviewScreen(
                 ) {
                     Text(if (building) "Building the ride…" else "Ride this", maxLines = 1)
                 }
-                OutlinedButton(
+                StarButton(
+                    favorite = entry?.favorite == true,
+                    enabled = !building && !preview.loading && preview.error == null,
                     onClick = {
                         val summary = preview.summary
                         when {
@@ -539,10 +554,7 @@ private fun PreviewScreen(
                             summary != null -> vm.saveSequenceAsFavorite(summary)
                         }
                     },
-                    enabled = !building && !preview.loading && preview.error == null,
-                ) {
-                    Text(if (entry?.favorite == true) "★ Favourite" else "☆ Favourite", maxLines = 1)
-                }
+                )
             }
         }
 
@@ -579,6 +591,8 @@ private const val DRAG_SETTLE_MS = 300L
  */
 private fun lengthLabel(detail: MainViewModel.SequenceDetail?, sequence: Sequences.Summary): String = when {
     detail?.rideLengthM != null -> "${(detail.rideLengthM / 1000).format(1)} km to ride"
+    // The whole sequence lies in the area searched: its own length is the ride's.
+    detail?.wholeInArea == true && detail.lengthKm != null -> "${detail.lengthKm.format(1)} km"
     // The catalogue's length is the whole sequence, which can go on far beyond the place (or be
     // a scattered collection); the estimate is what was seen nearby.
     else -> "about ${(sequence.estimatedLengthM / 1000).format(1)} km here"

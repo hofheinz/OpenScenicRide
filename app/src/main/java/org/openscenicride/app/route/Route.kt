@@ -76,6 +76,27 @@ class Route private constructor(
         return DoubleArray(n) { sampleAt(elevations, lengthM * it / (n - 1)) }
     }
 
+    /**
+     * The part of the route from [fromM] to [toM] as GPX-ready points: the exact start and end
+     * (interpolated), every original point in between, each with the route's (smoothed)
+     * elevation. Used to ride only a section of a route.
+     */
+    fun slice(fromM: Double, toM: Double): List<GeoPoint> {
+        val a = fromM.coerceIn(0.0, lengthM)
+        val b = toM.coerceIn(a, lengthM)
+        val out = ArrayList<GeoPoint>()
+        fun add(d: Double) {
+            val p = at(d)
+            out.add(GeoPoint(p.lat, p.lon, if (hasElevation) p.elevationM else null))
+        }
+        add(a)
+        for (i in cumulative.indices) {
+            if (cumulative[i] > a + 0.5 && cumulative[i] < b - 0.5) add(cumulative[i])
+        }
+        add(b)
+        return out
+    }
+
     /** The route as [count] evenly spaced points (lat, lon), for drawing on a map. */
     fun pathPoints(count: Int = 400): List<Pair<Double, Double>> {
         val n = count.coerceAtLeast(2)

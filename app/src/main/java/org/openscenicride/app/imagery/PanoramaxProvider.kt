@@ -30,7 +30,13 @@ class PanoramaxProvider(
     }
 
     /** What the catalogue says about a sequence; any field may be missing. */
-    data class SequenceInfo(val lengthKm: Double?, val photoCount: Int?, val keys: Set<String>)
+    data class SequenceInfo(
+        val lengthKm: Double?,
+        val photoCount: Int?,
+        val keys: Set<String>,
+        /** Where the whole sequence lies (the collection's spatial extent), if given. */
+        val extent: GeoBox? = null,
+    )
 
     /**
      * A sequence's metadata (`/collections/<id>`, a STAC collection, as the web viewer fetches it).
@@ -65,7 +71,11 @@ class PanoramaxProvider(
             val props = root.obj("properties") ?: emptyMap()
             val lengthKm = root.num("geovisio:length_km") ?: props.num("geovisio:length_km")
             val count = (root.obj("stats:items") ?: props.obj("stats:items"))?.num("count")
-            return SequenceInfo(lengthKm?.takeIf { it > 0 }, count?.toInt(), root.keys)
+            // STAC: "extent": {"spatial": {"bbox": [[west, south, east, north]]}, …}
+            val bbox = (root.obj("extent")?.obj("spatial")?.arr("bbox")?.firstOrNull() as? List<*>)
+                ?.mapNotNull { (it as? Number)?.toDouble() }
+            val extent = bbox?.takeIf { it.size >= 4 }?.let { GeoBox(it[0], it[1], it[2], it[3]) }
+            return SequenceInfo(lengthKm?.takeIf { it > 0 }, count?.toInt(), root.keys, extent)
         }
 
         /** Turns a /search response into photos; features it cannot use are skipped. */

@@ -148,4 +148,12 @@ class SequencesTest {
         assertTrue("${frames.size}", frames.size in 48..53)
         assertTrue(frames.zipWithNext().all { (a, b) -> b.distanceM - a.distanceM in 9.9..10.1 })
     }
+
+    @Test
+    fun sequenceExtentIsRead() {
+        val info = PanoramaxProvider.parseSequenceInfo(
+            """{"id":"s","geovisio:length_km":3.2,"extent":{"spatial":{"bbox":[[8.1,50.6,8.3,50.8]]},"temporal":{}}}""",
+        )
+        assertEquals(GeoBox(8.1, 50.6, 8.3, 50.8), info.extent)
+    }
 }

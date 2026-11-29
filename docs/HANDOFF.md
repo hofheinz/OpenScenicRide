@@ -20,7 +20,10 @@ run on Android 8+ and on tablets in landscape (section 5e); tested OK on the pho
 the back button behaviour, a road-type filter and search radius for photo rides, and a ride
 library (history and favourites, section 5f); tested. Build 9 fixes rides built from scattered
 photo collections (a "150 km" ride near Haiger that led to Spain) and adds sorting and
-favourites from the search. Build 10 adds the **ride view** (section 5g). Both pending test.
+favourites from the search. Build 10 adds the **ride view** (section 5g); tested: works well.
+Build 11: consistent lengths in the ride list, bigger favourite stars, riding only a section
+of a route, moving to another spot during a ride, and a forward zoom between photos. Pending
+test.
 
 ## 1. Goal
 
@@ -274,6 +277,12 @@ the way, from one camera, in one light. It complements planned routes; it does n
   an explanation. The list's length is "about … here" (estimate) or "… to ride" (once loaded);
   the catalogue's length shows as "whole sequence … km".
 - Order (build 9): nearest first (default) or longest first; distance is to the nearest photo.
+- Lengths, build 11: builds 9–10 loaded rides from the search area plus a margin of at least
+  5 km, while the estimate covered only the search area, so "about … here" and "… to ride"
+  could differ threefold. Now both use the search area (+1 km); the estimate counts gaps up to
+  twice the sampling cell; and when the sequence's catalogue extent (`extent.spatial.bbox`)
+  lies inside that area, the catalogue's length is shown as the length. Rides therefore stay
+  within the area searched: choose a larger radius for longer rides.
 - Favourites from the search (build 9): ☆ on a result or in its preview builds the ride (with
   elevations) and keeps it as a favourite without riding it now.
 - Lengths in the list (build 7): the search sample is sparse (40 photos per 1.5 km cell), so
@@ -364,9 +373,19 @@ the way, from one camera, in one light. It complements planned routes; it does n
 - Overlay: top left virtual speed (larch) and grade; bottom power, cadence, heart rate, level,
   distance, elevation profile with position, a note (bike not connected, console asleep, no
   photos here) and the photo credit.
-- Known limits: switching between photo and map at gaps recreates the map each time; photos
-  change at most every 10 m (no in-between zoom yet); no foreground service, so the ride stops
-  if the app goes to the background.
+- Forward zoom (build 11): each photo zooms in by up to 18 % over its stretch of the route
+  (`RideFrames.stretchFraction`, animated between the 4-per-second progress steps), then the
+  next photo crossfades in unzoomed; the outgoing photo keeps its zoom while fading. 360°
+  photos zoom by narrowing the view window; flat photos by a smaller centre crop.
+- Move (build 11): "Move…" in the ride view shows a slider over the route; the profile follows
+  the finger; letting go continues the ride from there (`MainViewModel.jumpTo`).
+- Riding a section (build 11): "Shorten…" in the route panel, a range slider (the profile dims
+  the rest), "Use this section": `Route.slice` writes the section as GPX (smoothed elevations
+  kept) and installs it like any route, with the same photo list; it goes into the history
+  as "Name (km a–b)", the full route stays there. Library previews now follow the stored
+  route, so a shortened ride previews only its section.
+- Known limits: switching between photo and map at gaps recreates the map each time; no
+  foreground service, so the ride stops if the app goes to the background.
 
 ## 6. Code map
 
@@ -399,6 +418,7 @@ app/src/main/java/org/openscenicride/app/
   util/Json.kt, util/Http.kt   Small JSON reader/writer (unit-tested); HTTPS GET
   log/                         AppLog (in-app log), LogExport (share file / copy)
   imagery/PhotoLoader.kt       Photo download, memory and disk cache
+  imagery/RideFrames.kt        Ride view: photo per position, zoom stretch (unit-tested)
   imagery/PanoramaCrop.kt      Which part of a photo to show (unit-tested)
   ui/                          MainViewModel, AppRoot, BikeScreens, RouteViews (route panel,
                                map, elevation profile, photo coverage), RidesScreen (search,
@@ -481,7 +501,17 @@ use. Before distributing the app publicly, create a private key, store it as a G
 secret, and change `app/build.gradle.kts` to read it from there. Changing the key means
 uninstalling the old app once.
 
-## 10. Test checklist (v0.3, builds 9 and 10)
+## 10. Test checklist (v0.3, build 11)
+
+1. Rides → Find: lengths "about … here" should now be close to "… to ride" after a preview;
+   some show an exact length straight away (sequences entirely inside the area).
+2. Stars: large ☆/★ on search results, library cards and in the preview.
+3. Bike tab → route panel → "Shorten…": pick a section, "Use this section". The route becomes
+   that section; History has both.
+4. Ride view: photos zoom gently forward and fade into the next; "Move…" jumps elsewhere.
+5. Send a log.
+
+## 10a. Earlier checklist (v0.3, builds 9 and 10, done)
 
 1. Rides → Find near Haiger with 20 km: no "150 km" MapComplete entry (a note says collections
    were left out); "Nearest first" orders by distance; the radius buttons stay on one line.

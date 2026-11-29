@@ -16,12 +16,15 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,6 +38,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import org.openscenicride.app.ble.BikeConnection
+import org.openscenicride.app.imagery.RideFrames
 import org.openscenicride.app.ui.theme.MetricTextStyle
 import java.util.Locale
 
@@ -61,13 +65,16 @@ fun RideScreen(vm: MainViewModel) {
     }
     val progress = ride.progressM
     val frames = rideFrames
+    // "Move…": a slider over the whole route; the ride continues from where it is let go.
+    var moving by remember { mutableStateOf(false) }
+    var dragM by remember { mutableStateOf<Float?>(null) }
     val frame = frames?.at(progress)
     val photo = frame?.let { frames.photos[it.photoIndex] }
 
     // Load the photos of the next ~150 m before they are needed.
     LaunchedEffect(frames, frame?.photoIndex) {
         val f = frames ?: return@LaunchedEffect
-        val urls = ((1..PREFETCH_FRAMES).mapNotNull { k -> f.at(progress + k * MainViewModel.RIDE_FRAME_SPACING_M) })
+        val urls = ((1..PREFETCH_FRAMES).mapNotNull { k -> f.at(progress + k * RideFrames.SPACING_M) })
             .mapNotNull { f.photos[it.photoIndex].sdUrl }
             .distinct()
         for (url in urls) launch { vm.photoLoader.load(url) }
@@ -75,7 +82,17 @@ fun RideScreen(vm: MainViewModel) {
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         if (frame != null && photo != null) {
-            StreetPhoto(vm.photoLoader, photo, frame.headingDeg, Modifier.fillMaxSize(), cornerRadius = 0.dp)
+            StreetPhoto(
+                vm.photoLoader,
+                photo,
+                frame.headingDeg,
+                Modifier.fillMaxSize(),
+                cornerRadius = 0.dp,
+                zoomFraction = { shownPhoto ->
+                    val index = frames.indexOf(shownPhoto)
+                    if (index < 0) 1f else frames.stretchFraction(index, progress)
+                },
+            )
         } else {
             val path = remember(route) { route.pathPoints() }
             val here = route.at(progress)
@@ -113,13 +130,34 @@ fun RideScreen(vm: MainViewModel) {
                     Figure("Heart", data.heartRateBpm?.toString(), "bpm")
                     Figure("Level", data.resistanceLevel?.toString(), "")
                 }
-                Text(
-                    "${(progress / 1000).format(2)} of ${(route.lengthM / 1000).format(1)} km" +
-                        if (ride.finished) " · finished" else "",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White,
-                )
-                ElevationProfile(route, progress, Modifier.fillMaxWidth().height(44.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "${(progress / 1000).format(2)} of ${(route.lengthM / 1000).format(1)} km" +
+                            if (ride.finished) " · finished" else "",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { moving = !moving }) { Text(if (moving) "Cancel" else "Move…", color = Color.White) }
+                }
+                if (moving) {
+                    Text(
+                        "Drag to choose where to continue: km ${((dragM ?: progress.toFloat()) / 1000f).toDouble().format(2)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White,
+                    )
+                    Slider(
+                        value = dragM ?: progress.toFloat(),
+                        onValueChange = { dragM = it },
+                        onValueChangeFinished = {
+                            dragM?.let { vm.jumpTo(it.toDouble()) }
+                            dragM = null
+                            moving = false
+                        },
+                        valueRange = 0f..route.lengthM.toFloat(),
+                    )
+                }
+                ElevationProfile(route, dragM?.toDouble() ?: progress, Modifier.fillMaxWidth().height(44.dp))
                 val note = when {
                     status is BikeConnection.Status.Reconnecting -> "The console is asleep; pedal to wake it."
                     status !is BikeConnection.Status.Connected -> "The bike is not connected, so the ride does not move."

@@ -118,7 +118,13 @@ object Sequences {
     }
 
     /** Groups photos by sequence and summarises each; longest first. */
-    fun summarise(images: Collection<StreetImage>, centreLat: Double, centreLon: Double): List<Summary> =
+    fun summarise(
+        images: Collection<StreetImage>,
+        centreLat: Double,
+        centreLon: Double,
+        /** Gaps up to this count in the estimate; should grow with the sampling cells. */
+        sampleMaxGapM: Double = SAMPLE_MAX_GAP_M,
+    ): List<Summary> =
         images.distinctBy { it.id }
             .filter { it.sequenceId != null }
             .groupBy { it.sequenceId!! }
@@ -129,7 +135,7 @@ object Sequences {
                     id = id,
                     photosSeen = photos.size,
                     lengthSeenM = pathLength(ordered),
-                    estimatedLengthM = pathLength(ordered, SAMPLE_MAX_GAP_M),
+                    estimatedLengthM = pathLength(ordered, sampleMaxGapM),
                     panoramaShare = photos.count { it.isPanorama }.toDouble() / photos.size,
                     firstDate = dates.firstOrNull(),
                     host = photos.firstNotNullOfOrNull { it.host },
