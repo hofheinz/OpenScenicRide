@@ -27,10 +27,14 @@ import kotlinx.coroutines.withContext
 import org.openscenicride.app.BuildConfig
 import org.openscenicride.app.ble.BikeConnection
 import org.openscenicride.app.ble.BikeScanner
+import org.openscenicride.app.geo.OpenMeteo
 import org.openscenicride.app.imagery.PanoramaxProvider
 import org.openscenicride.app.imagery.PhotoCoverage
+import org.openscenicride.app.imagery.Sequences
 import org.openscenicride.app.imagery.StreetImage
 import org.openscenicride.app.log.AppLog
+import org.openscenicride.app.route.GeoPoint
+import org.openscenicride.app.route.GpxWriter
 import org.openscenicride.app.route.Route
 import org.openscenicride.app.sim.ResistanceMapper
 import org.openscenicride.app.sim.RiderPhysics
@@ -110,6 +114,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _photos = MutableStateFlow(PhotoState())
     val photos: StateFlow<PhotoState> = _photos.asStateFlow()
+
+    /** Searching an area for photo sequences to ride along ("photo rides"). */
+    data class PhotoRidesState(
+        val searching: Boolean = false,
+        val step: String? = null,
+        val done: Int = 0,
+        val total: Int = 0,
+        val place: OpenMeteo.Place? = null,
+        val sequences: List<Sequences.Summary> = emptyList(),
+        val searched: Boolean = false,
+        /** Id of the sequence being turned into a route, if any. */
+        val building: String? = null,
+        val error: String? = null,
+    )
+
+    private val _rides = MutableStateFlow(PhotoRidesState())
+    val rides: StateFlow<PhotoRidesState> = _rides.asStateFlow()
+
+    /** Goes up by one whenever a photo ride is ready, so the UI can switch to the Bike tab. */
+    private val _rideReady = MutableStateFlow(0)
+    val rideReady: StateFlow<Int> = _rideReady.asStateFlow()
+
+    val lastRidesPlace: String get() = prefs.getString(KEY_RIDES_PLACE, null) ?: "Haiger"
 
     /** Kept for the photo player (milestone 3); also cached on disk next to the route. */
     private var routeImages: List<StreetImage> = emptyList()
@@ -191,37 +218,54 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (_ride.value.loading) return
         _ride.update { it.copy(loading = true, error = null) }
         viewModelScope.launch {
-            val app = getApplication<Application>()
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val bytes = app.contentResolver.openInputStream(uri)?.use { input ->
-                        val data = input.readBytes()
-                        if (data.size > MAX_GPX_BYTES) error("The file is larger than ${MAX_GPX_BYTES / 1_000_000} MB")
-                        data
+            try {
+                val app = getApplication<Application>()
+                val (bytes, fallbackName) = withContext(Dispatchers.IO) {
+                    val data = app.contentResolver.openInputStream(uri)?.use { input ->
+                        val d = input.readBytes()
+                        if (d.size > MAX_GPX_BYTES) error("The file is larger than ${MAX_GPX_BYTES / 1_000_000} MB")
+                        d
                     } ?: error("The file could not be opened")
-                    val fallbackName = displayName(uri)?.substringBeforeLast('.')?.takeIf { it.isNotBlank() } ?: "Route"
-                    val route = Route.fromGpx(bytes, fallbackName)
-                    routeFile.parentFile?.mkdirs()
-                    routeFile.writeBytes(bytes)
-                    photoFile.delete()
-                    route to keyOf(bytes)
+                    data to (displayName(uri)?.substringBeforeLast('.')?.takeIf { it.isNotBlank() } ?: "Route")
                 }
+                installRoute(bytes, fallbackName)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.e(TAG, "Could not open the route", e)
+                _ride.update { it.copy(loading = false, error = e.message ?: "The route could not be read") }
             }
-            result
-                .onSuccess { (route, key) ->
-                    AppLog.d(TAG, "Opened route ${describe(route)}")
-                    resetPhotos(key)
-                    prefs.edit().putString(KEY_ROUTE_NAME, route.name).putFloat(KEY_ROUTE_PROGRESS, 0f).apply()
-                    _ride.value = RideState(route = route)
-                    // Riding a route almost always means the resistance should follow it.
-                    if (!_sim.value.autoResistance) setAutoResistance(true)
-                    followRoute(route, 0.0)
-                }
-                .onFailure { e ->
-                    AppLog.e(TAG, "Could not open the route", e)
-                    _ride.update { it.copy(loading = false, error = e.message ?: "The route could not be read") }
-                }
         }
+    }
+
+    /**
+     * Makes [bytes] (a GPX file) the current route: parses it, keeps a copy, resets progress and
+     * photos. [photos], when given, are the photos already known along it (photo rides).
+     */
+    private suspend fun installRoute(bytes: ByteArray, fallbackName: String, photos: List<StreetImage>? = null): Route {
+        val key = keyOf(bytes)
+        val route = withContext(Dispatchers.IO) {
+            val r = Route.fromGpx(bytes, fallbackName)
+            routeFile.parentFile?.mkdirs()
+            routeFile.writeBytes(bytes)
+            photoFile.delete()
+            if (photos != null) photoFile.writeText(PhotoCoverage.toJson(key, photos))
+            r
+        }
+        AppLog.d(TAG, "Opened route ${describe(route)}")
+        resetPhotos(key)
+        prefs.edit().putString(KEY_ROUTE_NAME, route.name).putFloat(KEY_ROUTE_PROGRESS, 0f).apply()
+        _ride.value = RideState(route = route)
+        // Riding a route almost always means the resistance should follow it.
+        if (!_sim.value.autoResistance) setAutoResistance(true)
+        followRoute(route, 0.0)
+        if (photos != null) {
+            val report = withContext(Dispatchers.Default) { PhotoCoverage.analyse(route, photos) }
+            routeImages = photos
+            logCoverage(route, photos, report)
+            _photos.value = PhotoState(report = report)
+        }
+        return route
     }
 
     fun restartRoute() {
@@ -325,6 +369,126 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             routeImages = images
             logCoverage(route, images, report)
             _photos.value = PhotoState(report = report, failedRequests = failed)
+        }
+    }
+
+    // ---------------------------------------------------------------------------- photo rides
+
+    /**
+     * Looks up [query] as a place, samples Panoramax in a 12 km square around it and lists the
+     * photo sequences found, longest first.
+     */
+    fun findPhotoRides(query: String) {
+        val q = query.trim()
+        if (q.isEmpty() || _rides.value.searching || _rides.value.building != null) return
+        prefs.edit().putString(KEY_RIDES_PLACE, q).apply()
+        viewModelScope.launch {
+            _rides.value = PhotoRidesState(searching = true, step = "Looking up “$q”…")
+            try {
+                val place = withContext(Dispatchers.IO) { OpenMeteo(USER_AGENT).findPlace(q) }
+                if (place == null) {
+                    _rides.value = PhotoRidesState(searched = true, error = "No place called “$q” was found.")
+                    return@launch
+                }
+                val boxes = Sequences.discoveryBoxes(place.lat, place.lon, DISCOVERY_RADIUS_M, DISCOVERY_CELL_M)
+                AppLog.d(TAG, "Photo rides: ${place.name} (${place.detail}) at ${place.lat}, ${place.lon}; ${boxes.size} searches")
+                _rides.update { it.copy(place = place, step = "Searching Panoramax around ${place.name}…", total = boxes.size) }
+                val provider = PanoramaxProvider(userAgent = USER_AGENT)
+                val found = ConcurrentHashMap<String, StreetImage>()
+                val failures = AtomicInteger()
+                val full = AtomicInteger()
+                val firstError = AtomicReference<String?>(null)
+                withContext(Dispatchers.IO) {
+                    val permits = Semaphore(PHOTO_PARALLEL_REQUESTS)
+                    boxes.map { box ->
+                        async {
+                            permits.withPermit {
+                                try {
+                                    val images = provider.search(box, DISCOVERY_LIMIT_PER_CELL)
+                                    if (images.size >= DISCOVERY_LIMIT_PER_CELL) full.incrementAndGet()
+                                    for (img in images) found.putIfAbsent(img.id, img)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    failures.incrementAndGet()
+                                    firstError.compareAndSet(null, e.message ?: e::class.java.simpleName)
+                                }
+                                _rides.update { it.copy(done = it.done + 1) }
+                            }
+                        }
+                    }.awaitAll()
+                }
+                if (failures.get() * 3 > boxes.size) {
+                    _rides.value = PhotoRidesState(
+                        place = place,
+                        searched = true,
+                        error = "Could not reach Panoramax (${failures.get()} of ${boxes.size} searches failed: ${firstError.get()}).",
+                    )
+                    return@launch
+                }
+                val summaries = withContext(Dispatchers.Default) {
+                    Sequences.summarise(found.values, place.lat, place.lon).filter { it.lengthSeenM >= MIN_SEQUENCE_SEEN_M }
+                }
+                AppLog.d(
+                    TAG,
+                    "Photo rides: ${found.size} photos sampled, ${failures.get()} searches failed, ${full.get()} areas " +
+                        "hit the sample limit; ${summaries.size} sequences of ${MIN_SEQUENCE_SEEN_M.roundToInt()} m or more",
+                )
+                for (sq in summaries.take(10)) {
+                    AppLog.d(
+                        TAG,
+                        "  ${sq.id}: ≥${(sq.lengthSeenM / 1000).fmt(1)} km seen, ${sq.photosSeen} photos, " +
+                            "${(sq.panoramaShare * 100).roundToInt()} % 360°, ${sq.firstDate}, ${sq.host}, " +
+                            "${(sq.distanceFromCentreM / 1000).fmt(1)} km from the centre",
+                    )
+                }
+                _rides.value = PhotoRidesState(place = place, sequences = summaries.take(MAX_SEQUENCES_LISTED), searched = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.e(TAG, "Photo ride search failed", e)
+                _rides.value = PhotoRidesState(searched = true, error = e.message ?: "The search failed")
+            }
+        }
+    }
+
+    /**
+     * Turns a sequence into the current route: loads all its photos, puts them in order, takes
+     * the longest stretch without gaps, adds elevations from Open-Meteo and writes it as GPX.
+     */
+    fun rideSequence(summary: Sequences.Summary) {
+        if (_rides.value.building != null || _rides.value.searching) return
+        _rides.update { it.copy(building = summary.id, step = "Loading the photos of this sequence…", error = null) }
+        viewModelScope.launch {
+            try {
+                val photos = withContext(Dispatchers.IO) {
+                    PanoramaxProvider(userAgent = USER_AGENT).sequence(summary.id, SEQUENCE_LIMIT)
+                }
+                if (photos.size >= SEQUENCE_LIMIT) AppLog.w(TAG, "Sequence ${summary.id} has $SEQUENCE_LIMIT photos or more; using the first ones")
+                val ordered = withContext(Dispatchers.Default) { Sequences.order(photos) }
+                val path = Sequences.ridePath(ordered)
+                if (path.size < 2) error("This sequence has too few photos in a row to ride along")
+                _rides.update { it.copy(step = "Fetching elevations for ${path.size} points…") }
+                val elevations = withContext(Dispatchers.IO) { OpenMeteo(USER_AGENT).elevations(path) }
+                val points = path.mapIndexed { i, (lat, lon) -> GeoPoint(lat, lon, elevations[i]) }
+                val placeName = _rides.value.place?.name
+                val name = listOfNotNull(
+                    "Photo ride" + (placeName?.let { " near $it" } ?: ""),
+                    summary.firstDate,
+                ).joinToString(", ")
+                val description = "Along Panoramax sequence ${summary.id} (photos by Panoramax contributors, " +
+                    "mostly CC BY-SA 4.0). ${OpenMeteo.ELEVATION_CREDIT}."
+                val gpx = GpxWriter.write(name, description, points).toByteArray()
+                AppLog.d(TAG, "Photo ride from sequence ${summary.id}: ${photos.size} photos, ${path.size} route points")
+                installRoute(gpx, name, photos = ordered)
+                _rides.update { it.copy(building = null, step = null) }
+                _rideReady.update { it + 1 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.e(TAG, "Could not build a ride from sequence ${summary.id}", e)
+                _rides.update { it.copy(building = null, step = null, error = "Could not build this ride: ${e.message}") }
+            }
         }
     }
 
@@ -524,6 +688,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private const val PROGRESS_SAVE_INTERVAL_MS = 10_000L
         private const val PHOTO_PARALLEL_REQUESTS = 3
         private const val PHOTO_SEARCH_LIMIT = 1000
+        private const val KEY_RIDES_PLACE = "ridesPlace"
+        private const val DISCOVERY_RADIUS_M = 6000.0
+        private const val DISCOVERY_CELL_M = 1500.0
+        private const val DISCOVERY_LIMIT_PER_CELL = 40
+        private const val MIN_SEQUENCE_SEEN_M = 300.0
+        private const val MAX_SEQUENCES_LISTED = 20
+        private const val SEQUENCE_LIMIT = 6000
         private val USER_AGENT =
             "OpenScenicRide/${BuildConfig.VERSION_NAME} (+https://github.com/hofheinz/OpenScenicRide)"
         private const val SCAN_DURATION_MS = 15_000L

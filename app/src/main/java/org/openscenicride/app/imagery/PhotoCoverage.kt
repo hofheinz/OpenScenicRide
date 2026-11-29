@@ -158,7 +158,7 @@ object PhotoCoverage {
                     "id" to it.id, "lat" to it.lat, "lon" to it.lon, "azimuth" to it.azimuthDeg,
                     "panorama" to it.isPanorama, "capturedAt" to it.capturedAt, "sequence" to it.sequenceId,
                     "thumb" to it.thumbUrl, "sd" to it.sdUrl, "hd" to it.hdUrl, "license" to it.license,
-                    "producer" to it.producer, "host" to it.host, "source" to it.source,
+                    "producer" to it.producer, "host" to it.host, "source" to it.source, "rank" to it.rank,
                 )
             },
         ),
@@ -187,6 +187,7 @@ object PhotoCoverage {
                 producer = m.str("producer"),
                 host = m.str("host"),
                 source = m.str("source") ?: PanoramaxProvider.NAME,
+                rank = m.num("rank")?.toInt(),
             )
         }
     }

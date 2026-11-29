@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package org.openscenicride.app.imagery
+
+import org.openscenicride.app.route.Route
+import java.time.LocalDateTime
+import java.time.OffsetDateTime
+import java.time.ZoneOffset
+import kotlin.math.ceil
+import kotlin.math.cos
+
+/**
+ * Photo sequences: the photos of one drive, ride or walk, taken one after another. Riding along
+ * a sequence means photos all the way, from one camera, in one light: the "photo-first" way to
+ * get a route, for places where planned routes find too few photos.
+ */
+object Sequences {
+
+    private const val M_PER_DEG = 111_195.0
+
+    /** Gaps longer than this split a sequence (tunnel, camera paused, GPS jump). */
+    const val MAX_GAP_M = 300.0
+
+    data class Summary(
+        val id: String,
+        /** Photos of this sequence seen while searching the area (a sample, not all of them). */
+        val photosSeen: Int,
+        /** Length of the stretch seen, following the photos in order; a lower bound. */
+        val lengthSeenM: Double,
+        val panoramaShare: Double,
+        val firstDate: String?,
+        val host: String?,
+        val startLat: Double,
+        val startLon: Double,
+        /** Distance from the searched place to the nearest photo of the sequence. */
+        val distanceFromCentreM: Double,
+    )
+
+    /** A square of [radiusM] around a place, cut into cells of about [cellM], for sampling searches. */
+    fun discoveryBoxes(lat: Double, lon: Double, radiusM: Double = 6000.0, cellM: Double = 1500.0): List<GeoBox> {
+        val n = ceil(2 * radiusM / cellM).toInt().coerceAtLeast(1)
+        val dLat = 2 * radiusM / M_PER_DEG / n
+        val dLon = 2 * radiusM / (M_PER_DEG * cos(Math.toRadians(lat))) / n
+        val south0 = lat - radiusM / M_PER_DEG
+        val west0 = lon - radiusM / (M_PER_DEG * cos(Math.toRadians(lat)))
+        return (0 until n).flatMap { row ->
+            (0 until n).map { col ->
+                GeoBox(west0 + col * dLon, south0 + row * dLat, west0 + (col + 1) * dLon, south0 + (row + 1) * dLat)
+            }
+        }
+    }
+
+    /** Groups photos by sequence and summarises each; longest first. */
+    fun summarise(images: Collection<StreetImage>, centreLat: Double, centreLon: Double): List<Summary> =
+        images.distinctBy { it.id }
+            .filter { it.sequenceId != null }
+            .groupBy { it.sequenceId!! }
+            .map { (id, photos) ->
+                val ordered = order(photos)
+                val dates = photos.mapNotNull { it.capturedAt?.take(10) }.sorted()
+                Summary(
+                    id = id,
+                    photosSeen = photos.size,
+                    lengthSeenM = pathLength(ordered),
+                    panoramaShare = photos.count { it.isPanorama }.toDouble() / photos.size,
+                    firstDate = dates.firstOrNull(),
+                    host = photos.firstNotNullOfOrNull { it.host },
+                    startLat = ordered.first().lat,
+                    startLon = ordered.first().lon,
+                    distanceFromCentreM = photos.minOf { distanceM(centreLat, centreLon, it.lat, it.lon) },
+                )
+            }
+            .sortedByDescending { it.lengthSeenM }
+
+    /**
+     * Puts photos in the order they were taken: by rank in the sequence when the service gives
+     * it, otherwise by capture time, with photos of the same second chained by nearest distance.
+     */
+    fun order(photos: List<StreetImage>): List<StreetImage> {
+        if (photos.size < 2) return photos
+        if (photos.all { it.rank != null }) return photos.sortedBy { it.rank }
+        val time = photos.associate { it.id to (epochMillis(it.capturedAt) ?: Long.MAX_VALUE) }
+        val byTime = photos.sortedWith(compareBy<StreetImage> { time[it.id] }.thenBy { it.id })
+        val out = ArrayList<StreetImage>(byTime.size)
+        var i = 0
+        while (i < byTime.size) {
+            val t = time[byTime[i].id]
+            var j = i
+            while (j < byTime.size && time[byTime[j].id] == t) j++
+            val group = byTime.subList(i, j).toMutableList()
+            while (group.isNotEmpty()) {
+                val last = out.lastOrNull()
+                val next = if (last == null) {
+                    group.first()
+                } else {
+                    group.minBy { distanceM(last.lat, last.lon, it.lat, it.lon) }
+                }
+                out.add(next)
+                group.remove(next)
+            }
+            i = j
+        }
+        return out
+    }
+
+    /**
+     * The path to ride along ordered photos: the longest stretch without a gap over [MAX_GAP_M],
+     * thinned to points at least [spacingM] apart (GPS jitter between close photos is dropped).
+     */
+    fun ridePath(ordered: List<StreetImage>, spacingM: Double = 15.0): List<Pair<Double, Double>> {
+        if (ordered.isEmpty()) return emptyList()
+        var best = 0 until 0
+        var bestLength = -1.0
+        var start = 0
+        var length = 0.0
+        for (k in 1..ordered.size) {
+            val gap = if (k < ordered.size) distanceM(ordered[k - 1].lat, ordered[k - 1].lon, ordered[k].lat, ordered[k].lon) else Double.MAX_VALUE
+            if (gap > MAX_GAP_M) {
+                if (length > bestLength) {
+                    bestLength = length
+                    best = start until k
+                }
+                start = k
+                length = 0.0
+            } else {
+                length += gap
+            }
+        }
+        val run = ordered.subList(best.first, best.last + 1)
+        val path = ArrayList<Pair<Double, Double>>()
+        for (p in run) {
+            val last = path.lastOrNull()
+            if (last == null || distanceM(last.first, last.second, p.lat, p.lon) >= spacingM) path.add(p.lat to p.lon)
+        }
+        val end = run.last()
+        val last = path.last()
+        if (distanceM(last.first, last.second, end.lat, end.lon) > 1.0) path.add(end.lat to end.lon)
+        return path
+    }
+
+    /** Length along ordered photos, not counting gaps over [MAX_GAP_M]. */
+    fun pathLength(ordered: List<StreetImage>): Double {
+        var total = 0.0
+        for (k in 1 until ordered.size) {
+            val d = distanceM(ordered[k - 1].lat, ordered[k - 1].lon, ordered[k].lat, ordered[k].lon)
+            if (d <= MAX_GAP_M) total += d
+        }
+        return total
+    }
+
+    private fun epochMillis(iso: String?): Long? {
+        if (iso == null) return null
+        return runCatching { OffsetDateTime.parse(iso).toInstant().toEpochMilli() }.getOrNull()
+            ?: runCatching { LocalDateTime.parse(iso).toInstant(ZoneOffset.UTC).toEpochMilli() }.getOrNull()
+    }
+
+    private fun distanceM(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double =
+        Route.distance(lat1, lon1, lat2, lon2)
+}

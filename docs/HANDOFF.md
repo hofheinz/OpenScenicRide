@@ -10,8 +10,10 @@ failed, the error output from GitHub Actions. The repository is public at
 Last updated: 29 November 2026. Milestone 1 tested on the bike (build 1). v0.2 tested on the bike
 (builds 2 and 3): routes, profile, grade-driven resistance, pausing and reconnecting all work
 (the beep-and-reset loop of build 2 is explained in section 4). Milestone 3 has started with
-v0.3: a Panoramax photo-coverage check along the route (section 5b). Its first test, on the
-Haiger–Herborn sample route, is pending.
+v0.3: a Panoramax photo-coverage check along the route (section 5b). On the Haiger–Herborn
+route it found photos facing forward along only 17 % (nearly all between km 8 and 10, around
+Dillenburg), so v0.3 build 5 adds *photo rides*: find Panoramax sequences near a place and
+ride along one (section 5c). Its first test is pending.
 
 ## 1. Goal
 
@@ -54,7 +56,11 @@ the owner's bike but is a bridge and clunky to set up, which is why this app exi
   pluggable. **No Google API key**; the app must work without one.
 - **Test routes:** the owner lives near Haiger (35708, Hesse). `samples/haiger-herborn.gpx`
   (14.6 km along the Dill valley, planned with BRouter-Web) is the reference real route. If
-  Panoramax has too little there, the fallback is a route in Zurich.
+  Panoramax has too little there, the fallback is a route in Zurich. Result (build 4): forward
+  coverage 17 %, 140 photos within 20 m (4 of them 360°), 2024–2025, all CC BY-SA 4.0 on
+  panoramax.openstreetmap.fr. Zurich is unlikely to be better: the Swiss OSM association has
+  put plans for a Swiss Panoramax instance on hold over Swiss data-protection rules (OSM
+  community forum, 2025). Hence photo rides (section 5c).
 - **Routes:** planning inside the app must be possible and comfortable.
 - **Ride feel:** ups and downs that adjust the bike's resistance, automatically if possible.
   Desired but not crucial.
@@ -209,6 +215,31 @@ Ported from QZ `src/devices/domyosbike/domyosbike.cpp`.
   ships one in `tests/data/Viewer_pictures_1.json` (npm is reachable from Claude's sandbox;
   Panoramax itself is not).
 
+## 5c. Photo rides (`imagery/Sequences.kt`, Rides tab)
+
+The "photo-first" way to get a route, for where planned routes find few photos: ride along a
+Panoramax *sequence* (one drive, ride or walk, photographed in order), so there are photos all
+the way, from one camera, in one light. It complements planned routes; it does not replace them.
+
+- Place search: Open-Meteo geocoding (`geocoding-api.open-meteo.com/v1/search?name=…`, GeoNames
+  data, no key).
+- Discovery: a 12 km square around the place, cut into 1.5 km cells (64 searches, 3 at a time,
+  at most 40 photos each, so a sample). Photos are grouped by `collection` (the sequence),
+  ordered, and summarised: length seen (a lower bound), photos seen, 360° share, date, host,
+  distance from the centre. Sequences seen over 300 m or more are listed, longest first.
+- Ride this: `/api/search?collections=<id>&limit=6000` loads the sequence (the same call the
+  web viewer uses). Photos are ordered by `geovisio:rank_in_collection` when present, otherwise
+  by capture time, with photos of the same second chained by nearest distance. The longest run
+  without a gap over 300 m is thinned to points ≥ 15 m apart. Elevations come from Open-Meteo
+  (`api.open-meteo.com/v1/elevation`, Copernicus DEM GLO-90, 100 points per request). The result
+  is written as GPX (`route/GpxWriter.kt`, with credits in `<desc>`) and installed like an opened
+  file; the sequence's photos become the route's cached photo list, so coverage is near 100 %.
+- Credits shown on the Rides tab: Panoramax contributors (mostly CC BY-SA 4.0), GeoNames via
+  Open-Meteo, Copernicus DEM via Open-Meteo. The photo player must show the photo credit too.
+- Unverified until the first test: whether search answers carry `geovisio:rank_in_collection`,
+  how the catalogue orders results inside a cell (affects which sequences the sample sees), and
+  how large typical sequence answers are (each photo is ~2–3 KB of JSON).
+
 ## 6. Code map
 
 ```
@@ -231,12 +262,15 @@ app/src/main/java/org/openscenicride/app/
                                along the route (unit-tested)
   imagery/
     StreetImage.kt             Photo model, GeoBox, ImageryProvider interface
-    PanoramaxProvider.kt       Panoramax search and parsing (unit-tested)
+    PanoramaxProvider.kt       Panoramax search by area and by sequence, parsing (unit-tested)
     PhotoCoverage.kt           Search boxes along a route, coverage analysis, cache file
-  util/Json.kt                 Small JSON reader/writer (unit-tested)
+    Sequences.kt               Photo rides: discovery grid, ordering, ride path (unit-tested)
+  geo/OpenMeteo.kt             Place search and elevations (unit-tested parsing)
+  route/GpxWriter.kt           Writes the GPX of a photo ride
+  util/Json.kt, util/Http.kt   Small JSON reader/writer (unit-tested); HTTPS GET
   log/                         AppLog (in-app log), LogExport (share file / copy)
-  ui/                          MainViewModel, AppRoot, BikeScreens, RouteViews (route panel and
-                               elevation profile), LogScreen, theme/
+  ui/                          MainViewModel, AppRoot, BikeScreens, RouteViews (route panel,
+                               elevation profile, photo coverage), RidesScreen, LogScreen, theme/
 samples/
   test-hills.gpx               Synthetic 8 km course with known grades (not a real road; it
                                starts at 0° N 0° E), used by RouteTest and for bike tests
@@ -271,8 +305,9 @@ quiet overlay of 3–4 figures.
    intent filters, `singleTask` so the running bike connection keeps going); the route panel
    also shows before connecting; opening a route switches on "Change resistance with the
    grade", and the route panel says so when it is off.
-3. **Street-level photos (v0.3, current).** *Done, pending test:* `ImageryProvider` interface;
-   Panoramax provider; coverage check along the route with log summary and cached photo list.
+3. **Street-level photos (v0.3, current).** *Done:* `ImageryProvider` interface; Panoramax
+   provider; coverage check along the route with log summary and cached photo list (tested:
+   works; Haiger–Herborn has little coverage). *Done, pending test:* photo rides (section 5c).
    *Next:* prefetch and cache images along the route; choose the image by position and
    heading (360° panoramas cropped to the direction of travel); smooth crossfade/zoom player;
    map fallback where there is no coverage; attribution and licence display. Mapillary is
@@ -303,15 +338,20 @@ use. Before distributing the app publicly, create a private key, store it as a G
 secret, and change `app/build.gradle.kts` to read it from there. Changing the key means
 uninstalling the old app once.
 
-## 10. Test checklist (v0.3)
+## 10. Test checklist (v0.3, photo rides)
 
-1. Install the latest build. Open `samples/haiger-herborn.gpx` (download it from GitHub like the
-   test course, or it may still be open from before).
-2. In the route panel, tap "Check street photos (Panoramax)". It runs 59 searches; expect
-   10–30 s on a good connection.
-3. Note the two percentages and look at the strip under the profile. Then Log tab → Share log
-   and send it to Claude: the log has the per-km coverage, dates, licences and three example
-   photo links to judge quality.
+1. Install the latest build. Open the new **Rides** tab; "Haiger" is filled in. Tap "Search
+   within 6 km" (64 searches).
+2. Look at the list: how many sequences, how long, 360° or flat? Try "Zürich" too, and any
+   place you know has photos.
+3. Pick a long one and tap "Ride this". The app loads the sequence, fetches elevations and
+   switches to the Bike tab with the new route; its photo strip should be almost all green.
+4. Log tab → Share log and send it to Claude (it lists the sequences found and what the
+   ride was built from).
+
+## 10a. Earlier checklist (v0.3, coverage check, done)
+
+1. Open `samples/haiger-herborn.gpx`, tap "Check street photos (Panoramax)", send the log.
 
 ## 10a. Earlier checklist (v0.2, build 3)
 

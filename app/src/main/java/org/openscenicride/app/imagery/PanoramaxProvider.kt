@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package org.openscenicride.app.imagery
 
+import org.openscenicride.app.util.Http
 import org.openscenicride.app.util.Json
 import org.openscenicride.app.util.arr
 import org.openscenicride.app.util.num
 import org.openscenicride.app.util.obj
 import org.openscenicride.app.util.str
-import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URI
+import java.net.URLEncoder
 import java.util.Locale
 
 /**
@@ -27,27 +26,19 @@ class PanoramaxProvider(
     override fun search(box: GeoBox, limit: Int): List<StreetImage> {
         val bbox = listOf(box.west, box.south, box.east, box.north)
             .joinToString(",") { String.format(Locale.US, "%.6f", it) }
-        val url = URI("$baseUrl/search?bbox=$bbox&limit=$limit").toURL()
-        val connection = url.openConnection() as HttpURLConnection
-        try {
-            connection.connectTimeout = CONNECT_TIMEOUT_MS
-            connection.readTimeout = READ_TIMEOUT_MS
-            connection.setRequestProperty("User-Agent", userAgent)
-            connection.setRequestProperty("Accept", "application/geo+json, application/json")
-            val code = connection.responseCode
-            if (code != HttpURLConnection.HTTP_OK) throw IOException("Panoramax answered HTTP $code")
-            val text = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            return parseSearch(text)
-        } finally {
-            connection.disconnect()
-        }
+        return parseSearch(Http.get("$baseUrl/search?bbox=$bbox&limit=$limit", userAgent, ACCEPT))
+    }
+
+    /** The photos of one sequence (a single drive or walk), at most [limit], in no promised order. */
+    fun sequence(sequenceId: String, limit: Int): List<StreetImage> {
+        val id = URLEncoder.encode(sequenceId, "UTF-8")
+        return parseSearch(Http.get("$baseUrl/search?collections=$id&limit=$limit", userAgent, ACCEPT))
     }
 
     companion object {
         const val NAME = "Panoramax"
         const val DEFAULT_BASE_URL = "https://api.panoramax.xyz/api"
-        private const val CONNECT_TIMEOUT_MS = 15_000
-        private const val READ_TIMEOUT_MS = 30_000
+        private const val ACCEPT = "application/geo+json, application/json"
 
         /** Turns a /search response into photos; features it cannot use are skipped. */
         fun parseSearch(text: String): List<StreetImage> {
@@ -79,6 +70,7 @@ class PanoramaxProvider(
                 if ("producer" in roles && producer == null) producer = providerName
                 if ("host" in roles && host == null) host = providerName
             }
+            val sd = asset("sd")
             return StreetImage(
                 id = id,
                 lat = lat,
@@ -88,12 +80,14 @@ class PanoramaxProvider(
                 capturedAt = props.str("datetime"),
                 sequenceId = f.str("collection"),
                 thumbUrl = asset("thumb"),
-                sdUrl = asset("sd"),
+                sdUrl = sd,
                 hdUrl = asset("hd"),
                 license = props.str("license"),
                 producer = producer ?: props.str("geovisio:producer"),
-                host = host,
+                // The federated catalogue does not always name the host; the photo URL does.
+                host = host ?: sd?.let { runCatching { java.net.URI(it).host }.getOrNull() },
                 source = NAME,
+                rank = props.num("geovisio:rank_in_collection")?.toInt(),
             )
         }
     }

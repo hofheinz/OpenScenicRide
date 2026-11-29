@@ -23,6 +23,8 @@ data class StreetImage(
     val host: String?,
     /** Name of the provider that found it, for attribution. */
     val source: String,
+    /** Position within its sequence, when the service says. */
+    val rank: Int? = null,
 )
 
 /** A box in WGS 84 degrees. */

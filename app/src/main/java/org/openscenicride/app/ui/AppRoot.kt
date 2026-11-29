@@ -49,7 +49,7 @@ private val BLUETOOTH_PERMISSIONS = arrayOf(
     Manifest.permission.BLUETOOTH_CONNECT,
 )
 
-private enum class Screen(val title: String) { BIKE("Bike"), LOG("Log") }
+private enum class Screen(val title: String) { BIKE("Bike"), RIDES("Rides"), LOG("Log") }
 
 @Composable
 fun AppRoot(vm: MainViewModel = viewModel()) {
@@ -86,11 +86,21 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
     }
 
     var screen by rememberSaveable { mutableStateOf(Screen.BIKE) }
+    // When a photo ride has been built, show it on the Bike tab.
+    val rideReady by vm.rideReady.collectAsStateWithLifecycle()
+    var handledRideReady by rememberSaveable { mutableStateOf(0) }
+    LaunchedEffect(rideReady) {
+        if (rideReady > handledRideReady) {
+            handledRideReady = rideReady
+            screen = Screen.BIKE
+        }
+    }
 
     Scaffold(topBar = { TopBar(screen) { screen = it } }) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             when {
                 screen == Screen.LOG -> LogScreen()
+                screen == Screen.RIDES -> RidesScreen(vm)
                 !hasPermissions -> PermissionScreen(
                     askedBefore = askedBefore,
                     onRequest = { permissionLauncher.launch(BLUETOOTH_PERMISSIONS) },
