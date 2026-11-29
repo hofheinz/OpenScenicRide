@@ -7,9 +7,10 @@ failed, the error output from GitHub Actions. The repository is public at
 <https://github.com/hofheinz/OpenScenicRide>, so Claude can read the current code there
 (section 11).
 
-Last updated: 29 November 2026. Milestone 1 tested on the bike (first log, build 1). First part
-of milestone 2 written (v0.2): console power, automatic reconnect, GPX routes with elevation
-profile and grade-driven resistance. Its first CI build and bike test are pending.
+Last updated: 29 November 2026. Milestone 1 tested on the bike (build 1). v0.2 tested on the bike
+(build 2): routes, profile and grade-driven resistance work; stopping caused a beep-and-reset
+loop and lost resistance, both traced to the console's "start state" (section 4) and fixed in
+build 3, which also opens GPX files from other apps. Build 3's bike test is pending.
 
 ## 1. Goal
 
@@ -39,6 +40,10 @@ the owner's bike but is a bridge and clunky to set up, which is why this app exi
   `02f00000-0000-0000-0000-00000000fe00` (characteristics `ff00`–`ff03`; probably the module's
   firmware update service; left alone). The bike is not paired, which is normal for BLE fitness
   devices. The console switches off about 15 s after the pedals stop, which drops the connection.
+- **Console display:** shows a Bluetooth "B" while connected, and rpm, heart rate and the
+  usual stats. It has **no watt display**, so the power in status bytes 4–5 can only be judged
+  for plausibility (owner: plausible; cadence matches the console exactly). Heart rate works
+  (hand grips), in status byte 18.
 - **Official app:** Domyos E-Connected (shows up as "Domyos E-connected FR Mobile (Android)").
 - **QZ works with this bike**, so QZ's protocol code is the reference implementation.
 - **Phone:** Samsung Galaxy S24+, latest Android available for it.
@@ -79,9 +84,11 @@ exists; forcing FTMS fails with a message saying so.
 
 Once the bike has been ready, a lost connection does not end the session: the status becomes
 `Reconnecting`, the live screen stays up with a notice, and the app tries one connection every
-~1.5 s (each attempt times out after 12 s) until the console wakes. The ride state (virtual
-speed, route progress) lives in the view model and carries on. It gives up after 20 minutes, or
-at once if Bluetooth is switched off. On reconnect the GATT table is not logged again.
+~1.5 s until the console wakes. While the console is off, each attempt ends after ~10 s with
+status 147, without waking it (second ride). Route progress lives in the view model and carries
+on; the virtual rider stands still while no bike is connected, so a break on a descent does not
+roll on. It gives up after 20 minutes, or at once if Bluetooth is switched off. On reconnect the
+GATT table is not logged again.
 
 ### Domyos proprietary protocol (`DomyosProtocol`, `DomyosDriver`)
 
@@ -92,13 +99,29 @@ Ported from QZ `src/devices/domyosbike/domyosbike.cpp`.
   `49535343-1e4d-4bd9-ba61-23c647249616`.
 - Packets start with `f0`; the last byte is the sum of all previous bytes modulo 256.
   Packets longer than 20 bytes are written in 20-byte chunks, with write-with-response.
-- **Init:** 10 steps (QZ's "changyow" sequence). Each step waits up to 600 ms for a
-  notification that is not exactly 20 bytes long (QZ's test for "the bike answered"); up to 3
-  attempts, then the app carries on (QZ retries forever). The EB 900 answers most steps within
-  ~120 ms but sometimes takes up to a second, and **never answers step 6 (`f0 ab 9b`)**; the bike
-  works fine regardless. With the first version's 8 × 300 ms this step cost ~6 s of a ~10 s
-  init. When the console's start button is pressed (status byte 22 = `06`), the init runs again
-  with an extra "start" step.
+- **Init:** 10 steps (QZ's "changyow" sequence). Each step waits up to 1 s for a notification
+  that is not exactly 20 bytes long (QZ's test for "the bike answered"); 2 attempts, then the
+  app carries on (QZ retries forever). The EB 900 answers most steps within ~120 ms, but answers
+  after 600–700 ms are common. Step 6 (`f0 ab 9b`) is answered only some of the time (with
+  `f0 bb 09 1d 00 00 00 d1`); the bike works either way.
+- **Console start state (status byte 22 = `06`):** QZ calls it "start button pressed" and re-runs
+  the whole init with the extra "start tape" step for *every* status packet that carries it. On
+  the EB 900, byte 22 was `00` throughout the first ride, but in the second ride the console sat
+  in this state (cadence 0, resistance 1, counters at 0) and kept reporting `06` after each
+  start sequence, so the app re-ran the init every 5–10 s: each one made the console beep, reset
+  its counters and its resistance to level 1, and kept it awake. The app now treats `06` as a
+  state: it logs entering and leaving it, restores the resistance, and sends the start sequence
+  at most once per episode, and only if the rider pedals for 5 s while the state persists.
+  `07` (stop) is only logged.
+- **Resistance restore:** the app keeps the level it last asked for and sends it again after
+  every start-up sequence, when the console enters its start state, and when pedalling resumes
+  after a stop of 2 s or more (twice: after 0.3 s and 3.5 s). A watchdog also resends it when the
+  console reports the lowest level while the rider pedals and the app wants more. Other
+  differences are left alone, since they may come from the console's own buttons. Across
+  reconnects, `BikeConnection` hands the last requested level to the new driver.
+- **Dead link:** when the console shuts down, writes fail ("could not be started") until
+  Android reports the lost link a few seconds later. After 4 failed writes in a row the driver
+  gives up, and the connection goes straight to reconnecting.
 - **Loop every 300 ms:** poll with `f0 ac 9c`; every third tick send the distance packet
   (`f0 cd …`) and the display packet (`f0 cb …`), using QZ's default settings (values ×10).
 - **Status packet:** 26 bytes starting `f0 bc`, sometimes split 20 + 6 (the EB 900 sends it
@@ -209,6 +232,10 @@ quiet overlay of 3–4 figures.
    with progress; resistance from the route's grade. *Still to do:* MapLibre map (OpenFreeMap
    tiles); a proper ride screen; foreground service so rides survive screen-off and leaving
    the app; a route library instead of the single current route.
+   *Build 3:* GPX files open from file managers and "Share" in other apps (VIEW and SEND
+   intent filters, `singleTask` so the running bike connection keeps going); the route panel
+   also shows before connecting; opening a route switches on "Change resistance with the
+   grade", and the route panel says so when it is off.
 3. **Street-level photos.** `ImageryProvider` interface; Panoramax provider (no key); Mapillary
    provider (user's free token); prefetch and cache along the route; choose the image by
    position and heading; smooth crossfade/zoom player; map fallback where there is no coverage;
@@ -221,15 +248,14 @@ quiet overlay of 3–4 figures.
 
 ## 8. Open questions
 
-- Answered by the first log: the EB 900 has only the Domyos service (FTMS advertised, not
-  offered); 15 levels; resistance commands work within ~1.5 s.
-- Does the console's watt display match status bytes 4–5? How realistic is that power (a
-  power-meter comparison would settle it)?
-- What does the console show while connected? The app sends QZ's display and distance packets
-  with the console's own values; it could send virtual speed and distance instead.
-- Does the console relay a heart-rate strap or hand-grip pulse, in status byte 18 or through its
-  Heart Rate service? (Heart rate was 0 throughout the first ride.)
+- Answered: the EB 900 has only the Domyos service (FTMS advertised, not offered); 15 levels;
+  resistance commands work within ~1.5 s; the console has no watt display; hand-grip heart rate
+  arrives in byte 18; the console shows a Bluetooth "B" while connected.
+- What puts the console into its start state (byte 22 = `06`), and does it leave it by itself
+  when pedalling resumes? Build 3 logs both transitions.
+- Does a short stop still lose the resistance with build 3 (it should be restored within ~4 s)?
 - How quickly does the automatic reconnect catch the console after it wakes?
+- How realistic is the console's power (a power-meter comparison would settle it)?
 - How do real GPX files from planners and recorded rides feel with the current smoothing?
 
 ## 9. Signing
@@ -240,13 +266,15 @@ use. Before distributing the app publicly, create a private key, store it as a G
 secret, and change `app/build.gradle.kts` to read it from there. Changing the key means
 uninstalling the old app once.
 
-## 10. Test checklist (v0.2)
+## 10. Test checklist (v0.2, build 3)
 
-1. Install the APK from the "latest" release (it installs over v0.1).
-2. Connect as before (protocol: Automatic). The init should now take ~5 s instead of ~10 s.
-3. Power: the figure should have no "≈" and should match the console's watt display.
-4. Stop pedalling until the console switches off (~15 s). The live screen should stay, with a
-   "console went to sleep" notice. Pedal again: the app should reconnect by itself.
+1. Install the APK from the "latest" release (it installs over the previous build).
+2. Connect as before (protocol: Automatic).
+3. Short stop: with the resistance above 1, stop pedalling for 5–10 s, then pedal again. The
+   resistance should come back within a few seconds, with no beeping.
+4. Long stop: stop until the console switches off (~15 s). The live screen should stay, with a
+   notice, and the console should go quiet (no beeping, no resets). Pedal again: the app should
+   reconnect by itself and restore the resistance.
 5. Download the sample course on the phone: open
    <https://github.com/hofheinz/OpenScenicRide/blob/main/samples/test-hills.gpx> and tap the
    "Download raw file" button. Then Bike tab → "Open GPX file" → pick `test-hills.gpx` from
@@ -259,8 +287,10 @@ uninstalling the old app once.
    over about ±60 m, so each change starts a little before the boundary. Then try a real
    GPX (komoot, gpx.studio, brouter.de/brouter-web).
 7. Close and reopen the app: the route and progress should still be there.
-8. Log tab → Share log and send it to Claude, together with the GPX file if anything looked
-   wrong with the route.
+8. Open a GPX file from the file manager (or share one from another app): the app should open
+   it as the current route.
+9. Log tab → Share log (the whole log, not just the recent part) and send it to Claude,
+   together with the GPX file if anything looked wrong with the route.
 
 ## 11. Working on the code with Claude
 

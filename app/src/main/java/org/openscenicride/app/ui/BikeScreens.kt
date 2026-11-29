@@ -67,6 +67,7 @@ fun BikeScreen(vm: MainViewModel, status: BikeConnection.Status) {
 private fun ConnectScreen(vm: MainViewModel, error: String?) {
     val saved by vm.savedBike.collectAsStateWithLifecycle()
     val protocol by vm.protocol.collectAsStateWithLifecycle()
+    val ride by vm.ride.collectAsStateWithLifecycle()
     val results by vm.scanner.results.collectAsStateWithLifecycle()
     val scanning by vm.scanner.scanning.collectAsStateWithLifecycle()
 
@@ -124,6 +125,9 @@ private fun ConnectScreen(vm: MainViewModel, error: String?) {
                 }
             }
         }
+
+        // A route can be opened (or handed over from another app) before the bike is connected.
+        item { RoutePanel(vm, ride) }
 
         item { ProtocolPicker(protocol, vm::setProtocol) }
 
@@ -253,8 +257,8 @@ private fun LiveScreen(vm: MainViewModel, status: BikeConnection.Status.Connecte
 
         if (reconnecting) {
             Notice(
-                "The console went to sleep, so the connection dropped. Pedal to wake it: " +
-                    "the app reconnects by itself and your ride carries on.",
+                "The console switched its Bluetooth off, as it does about 15 s after the pedals stop. " +
+                    "Pedal to wake it: the app reconnects by itself and your ride carries on where you stopped.",
                 isError = false,
             )
         }
@@ -305,7 +309,7 @@ private fun LiveScreen(vm: MainViewModel, status: BikeConnection.Status.Connecte
             }
         }
 
-        RoutePanel(vm, ride)
+        RoutePanel(vm, ride, showResistanceHint = !sim.autoResistance && !usesBikeSimulation)
 
         Panel {
             Row(verticalAlignment = Alignment.CenterVertically) {

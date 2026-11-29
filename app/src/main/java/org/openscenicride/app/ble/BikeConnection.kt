@@ -63,9 +63,13 @@ class BikeConnection(private val context: Context) {
 
     private var job: Job? = null
     @Volatile private var driver: BikeDriver? = null
+
+    /** The last level the app asked for, handed to the next driver after a reconnect. */
+    @Volatile private var lastRequestedLevel: Int? = null
     @Volatile private var client: GattClient? = null
 
     fun connect(address: String, name: String, protocol: Protocol) {
+        lastRequestedLevel = null
         val previous = job
         job = scope.launch {
             previous?.cancelAndJoin()
@@ -94,6 +98,7 @@ class BikeConnection(private val context: Context) {
     }
 
     fun setResistance(level: Int) {
+        lastRequestedLevel = level
         driver?.requestResistance(level)
     }
 
@@ -214,6 +219,10 @@ class BikeConnection(private val context: Context) {
                 hasFtms -> FtmsDriver(c, name)
                 else -> error("$name offers neither FTMS nor the Domyos protocol")
             }
+        }
+        lastRequestedLevel?.let { level ->
+            AppLog.d(TAG, "Resistance $level will be restored after the start-up sequence")
+            d.requestResistance(level)
         }
         driver = d
         AppLog.d(TAG, "Using ${d.label}")

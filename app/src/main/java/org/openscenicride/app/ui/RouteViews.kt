@@ -26,7 +26,12 @@ import kotlin.math.max
 
 /** Open a GPX file, or show the route being ridden with its elevation profile and progress. */
 @Composable
-internal fun RoutePanel(vm: MainViewModel, ride: MainViewModel.RideState) {
+internal fun RoutePanel(
+    vm: MainViewModel,
+    ride: MainViewModel.RideState,
+    /** True when the resistance does not follow the grade, so riders know why nothing changes. */
+    showResistanceHint: Boolean = false,
+) {
     // GPX files come with all sorts of MIME types (often application/octet-stream), so accept
     // any file and let the parser decide.
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -40,8 +45,8 @@ internal fun RoutePanel(vm: MainViewModel, ride: MainViewModel.RideState) {
         if (route == null) {
             Text("Ride a route", style = MaterialTheme.typography.titleMedium)
             Text(
-                "Open a GPX file, for example from komoot, Strava, gpx.studio or BRouter-web. " +
-                    "The route's ups and downs then set the grade and, if you switch it on below, the resistance.",
+                "Open a GPX file, for example from komoot, Strava, gpx.studio or BRouter-web, or open or " +
+                    "share one from another app. The route's ups and downs then set the resistance.",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
             )
@@ -71,6 +76,14 @@ internal fun RoutePanel(vm: MainViewModel, ride: MainViewModel.RideState) {
                 )
             }
             ride.error?.let { Notice(it, isError = true) }
+            if (showResistanceHint) {
+                Text(
+                    "The bike's resistance does not follow the route while “Change resistance with the grade” " +
+                        "is off (below).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.primary,
+                )
+            }
             if (ride.finished) {
                 Text("Route finished. Well ridden!", style = MaterialTheme.typography.titleMedium, color = colors.primary)
             }

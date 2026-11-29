@@ -177,6 +177,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     AppLog.d(TAG, "Opened route ${describe(route)}")
                     prefs.edit().putString(KEY_ROUTE_NAME, route.name).putFloat(KEY_ROUTE_PROGRESS, 0f).apply()
                     _ride.value = RideState(route = route)
+                    // Riding a route almost always means the resistance should follow it.
+                    if (!_sim.value.autoResistance) setAutoResistance(true)
                     followRoute(route, 0.0)
                 }
                 .onFailure { e ->
@@ -296,8 +298,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val dt = (now - last) / 1000.0
             last = now
             val data = connection.data.value
-            val fresh = connection.status.value is BikeConnection.Status.Connected &&
-                now - data.timestampMs < STALE_DATA_MS
+            if (connection.status.value !is BikeConnection.Status.Connected) {
+                // No bike (asleep, reconnecting, not connected): the virtual rider stands still,
+                // rather than rolling on down a descent during a break.
+                if (physics.speedMs > 0.0) physics.reset()
+                if (_sim.value.virtualSpeedKmh != 0.0) _sim.update { it.copy(virtualSpeedKmh = 0.0) }
+                continue
+            }
+            val fresh = now - data.timestampMs < STALE_DATA_MS
             val power = if (fresh) data.powerW ?: 0.0 else 0.0
             val speedMs = physics.step(power, _sim.value.gradePercent, dt)
             _sim.update {
