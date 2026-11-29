@@ -480,6 +480,24 @@ the way, from one camera, in one light. It complements planned routes; it does n
   Mapilio's own iD integration, not a published API; docs.mapilio.com refused automated
   requests. Implement only with Mapilio's written permission.
 
+## 5k. Ghost rides, personal bests and worlds (build 17)
+
+- A run (`ride/Runs.kt`, unit-tested) starts when a route is ridden from its start (opened,
+  restarted, restored at 0, or moved back to 0) and counts moving time only (virtual speed
+  > 0.3 m/s), sampling the route distance every 2 s of moving time. Moving elsewhere with
+  "Move…" or changing the world mid-ride makes it unofficial. At the finish an official run is
+  saved in the ride's library folder (`runs/<start>.json`; the 20 most recent and the best of
+  each world are kept) and a note says the time, "New personal best" or the gap to the best.
+- Ghost: the fastest finished run in the same world. Its position at the same moving time is
+  a pale second marker on the elevation profiles; "Ghost −0:12" (ahead, larch) or "+0:08"
+  (behind) compares the times at which both reached the rider's current point. Library cards
+  show "Best 42:13 · 3 rides" (Earth).
+- Worlds (`sim/World.kt`, unit-tested): Earth; Moon (g 1.62, no air); Mars (g 3.71, air
+  density 0.02); Storm (headwind 11 m/s with slow gusts ±45 %). `RiderPhysics` takes gravity
+  and headwind. The bike's resistance follows the "effective grade": the grade scaled by
+  gravity plus the grade whose climbing force equals the extra wind drag; recomputed every 3 s
+  in a storm. Chosen in the route panel ("World"), remembered.
+
 ## 6. Code map
 
 ```
@@ -512,6 +530,8 @@ app/src/main/java/org/openscenicride/app/
                                (unit-tested)
   library/OfflinePhotos.kt     Cuts and encodes the forward view of a photo for offline use
   ride/RideService.kt          Foreground service and wake lock for riding in the background
+  ride/Runs.kt                 Runs, run recorder, time formatting (unit-tested)
+  sim/World.kt                 Earth, Moon, Mars, Storm: physics and effective grade (tested)
   route/GpxWriter.kt           Writes the GPX of a photo ride
   util/Json.kt, util/Http.kt   Small JSON reader/writer (unit-tested); HTTPS GET
   log/                         AppLog (in-app log), LogExport (share file / copy)
@@ -601,7 +621,16 @@ use. Before distributing the app publicly, create a private key, store it as a G
 secret, and change `app/build.gradle.kts` to read it from there. Changing the key means
 uninstalling the old app once.
 
-## 10. Test checklist (v0.3, builds 15 and 16: KartaView)
+## 10. Test checklist (v0.3, build 17: ghosts, bests, worlds)
+
+1. Ride a short route from its start to the finish: a note gives the time; the library card
+   shows "Best … · 1 ride".
+2. Ride it again: "Ghost +/−" in the ride view and route panel, a pale ghost marker on the
+   profile; at the finish "New personal best" or the gap.
+3. World → Moon: climbs feel easy, the virtual speed is high; Storm: resistance rises and
+   varies on the flat. Times are kept per world.
+
+## 10a. Earlier checklist (v0.3, builds 15 and 16: KartaView)
 
 0. Build 16: preview a KartaView sequence. Either photos show, or a message says KartaView did
    not deliver them, with the server's answer; send the log either way.

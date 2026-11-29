@@ -22,6 +22,10 @@ class RiderPhysics(var params: Params = Params()) {
         val airDensity: Double = 1.2,
         val drivetrainEfficiency: Double = 0.97,
         val maxSpeedMs: Double = 25.0,
+        /** Gravity in m/s² (another world: the Moon 1.62, Mars 3.71). */
+        val gravity: Double = G,
+        /** Wind against the rider in m/s (negative: from behind). */
+        val headwindMs: Double = 0.0,
     ) {
         val totalKg: Double get() = riderKg + bikeKg
     }
@@ -47,9 +51,10 @@ class RiderPhysics(var params: Params = Params()) {
     private fun integrate(v: Double, powerW: Double, gradePercent: Double, h: Double): Double {
         val p = params
         val theta = atan(gradePercent / 100.0)
-        val gravity = p.totalKg * G * sin(theta)
-        val rolling = p.crr * p.totalKg * G * cos(theta)
-        val aero = 0.5 * p.airDensity * p.cdA * v * v
+        val gravity = p.totalKg * p.gravity * sin(theta)
+        val rolling = p.crr * p.totalKg * p.gravity * cos(theta)
+        val air = v + p.headwindMs
+        val aero = 0.5 * p.airDensity * p.cdA * air * kotlin.math.abs(air)
         val drive = if (powerW > 0.0) powerW * p.drivetrainEfficiency / max(v, MIN_SPEED_FOR_POWER) else 0.0
         val propulsive = drive - gravity
         // Standing still and not pushing hard enough to overcome rolling resistance: stay put.
@@ -63,8 +68,11 @@ class RiderPhysics(var params: Params = Params()) {
     fun steadyStateSpeed(powerW: Double, gradePercent: Double): Double {
         val p = params
         val theta = atan(gradePercent / 100.0)
-        fun resistivePower(v: Double) =
-            (p.totalKg * G * sin(theta) + p.crr * p.totalKg * G * cos(theta) + 0.5 * p.airDensity * p.cdA * v * v) * v
+        fun resistivePower(v: Double): Double {
+            val air = v + p.headwindMs
+            return (p.totalKg * p.gravity * sin(theta) + p.crr * p.totalKg * p.gravity * cos(theta) +
+                0.5 * p.airDensity * p.cdA * air * kotlin.math.abs(air)) * v
+        }
         val atWheel = max(0.0, powerW) * p.drivetrainEfficiency
         var lo = 0.0
         var hi = p.maxSpeedMs

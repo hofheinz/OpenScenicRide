@@ -41,6 +41,9 @@ import org.openscenicride.app.imagery.photoUrls
 import org.openscenicride.app.library.OfflinePhotos
 import org.openscenicride.app.library.RideLibrary
 import org.openscenicride.app.ride.RideService
+import org.openscenicride.app.ride.Run
+import org.openscenicride.app.ride.RunRecorder
+import org.openscenicride.app.sim.World
 import org.openscenicride.app.log.AppLog
 import org.openscenicride.app.route.GeoPoint
 import org.openscenicride.app.route.GpxWriter
@@ -97,8 +100,85 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val progressM: Double = 0.0,
         val loading: Boolean = false,
         val error: String? = null,
+        /** Moving time of the current run from the start; null when the route was not started from 0. */
+        val movingSeconds: Double? = null,
+        /** Said at the finish: time, personal best or gap to it. */
+        val finishNote: String? = null,
     ) {
         val finished: Boolean get() = route != null && progressM >= route.lengthM
+    }
+
+    /** The best earlier run of this route, raced as a ghost. */
+    data class GhostState(
+        /** Where the ghost is now (m along the route). */
+        val distanceM: Double,
+        /** Seconds behind (+) or ahead (−) of the ghost at this point of the route. */
+        val gapS: Double?,
+        val bestSeconds: Double,
+    )
+
+    private val _ghost = MutableStateFlow<GhostState?>(null)
+    val ghost: StateFlow<GhostState?> = _ghost.asStateFlow()
+    private var recorder: RunRecorder? = null
+    private var ghostRun: Run? = null
+
+    /** Where the ride happens (Earth, Moon, Mars, Storm): physics and resistance. */
+    private val _world = MutableStateFlow(
+        prefs.getString(KEY_WORLD, null)?.let { n -> World.entries.firstOrNull { it.name == n } } ?: World.EARTH,
+    )
+    val world: StateFlow<World> = _world.asStateFlow()
+    private var worldClockS = 0.0
+    private var lastWindUpdateMs = 0L
+
+    fun setWorld(world: World) {
+        if (world == _world.value) return
+        _world.value = world
+        prefs.edit().putString(KEY_WORLD, world.name).apply()
+        AppLog.d(TAG, "World: ${world.label}")
+        val route = _ride.value.route
+        // A run is timed in one world: start it again if nothing was ridden yet, else it stops counting.
+        if (route != null && _ride.value.progressM == 0.0) armRun(route, routeKey) else recorder?.invalidate()
+        applyGrade()
+    }
+
+    /** Starts timing a run from the route's start, with the best earlier run as the ghost. */
+    private fun armRun(route: Route, key: String?) {
+        recorder = RunRecorder(route.lengthM, _world.value.name, System.currentTimeMillis())
+        ghostRun = null
+        _ghost.value = null
+        _ride.update { it.copy(movingSeconds = 0.0, finishNote = null) }
+        if (key == null) return
+        val world = _world.value.name
+        viewModelScope.launch {
+            val best = withContext(Dispatchers.IO) { runCatching { rideLibrary.bestRun(key, world) }.getOrNull() }
+            if (routeKey != key || best == null) return@launch
+            ghostRun = best
+            _ghost.value = GhostState(0.0, 0.0, best.movingSeconds)
+            AppLog.d(TAG, "Ghost: best run ${Run.clock(best.movingSeconds)} (${best.world})")
+        }
+    }
+
+    private fun finishRun(rec: RunRecorder) {
+        recorder = null
+        val run = rec.finish()
+        if (!rec.valid || !run.finished) return
+        val key = routeKey ?: return
+        val previous = ghostRun
+        val worldText = if (run.world == World.EARTH.name) "" else " on ${_world.value.label}"
+        AppLog.d(TAG, "Run finished in ${Run.clock(run.movingSeconds)}$worldText (best before: ${previous?.movingSeconds?.let { Run.clock(it) }})")
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { runCatching { rideLibrary.saveRun(key, run) } }
+            refreshLibrary()
+            val time = Run.clock(run.movingSeconds)
+            val note = when {
+                previous == null -> "Finished in $time$worldText. Next time you race this ride as a ghost."
+                run.movingSeconds < previous.movingSeconds ->
+                    "New personal best$worldText: $time (${Run.gap(run.movingSeconds - previous.movingSeconds)})!"
+                else -> "Finished in $time$worldText, ${Run.gap(run.movingSeconds - previous.movingSeconds)} " +
+                    "behind your best (${Run.clock(previous.movingSeconds)})."
+            }
+            _ride.update { it.copy(finishNote = note) }
+        }
     }
 
     private val _ride = MutableStateFlow(RideState())
@@ -376,6 +456,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         resetPhotos(key)
         prefs.edit().putString(KEY_ROUTE_NAME, route.name).putFloat(KEY_ROUTE_PROGRESS, 0f).apply()
         _ride.value = RideState(route = route)
+        armRun(route, key)
         // Riding a route almost always means the resistance should follow it.
         if (!_sim.value.autoResistance) setAutoResistance(true)
         followRoute(route, 0.0)
@@ -426,6 +507,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val route = _ride.value.route ?: return
         val d = distanceM.coerceIn(0.0, route.lengthM)
         _ride.update { it.copy(progressM = d) }
+        // Back to the start: a new run; anywhere else: this run no longer counts.
+        if (d == 0.0) armRun(route, routeKey) else recorder?.invalidate()
         saveProgress(d)
         followRoute(route, d)
         AppLog.d(TAG, "Moved to ${(d / 1000).fmt(2)} km")
@@ -435,6 +518,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val route = _ride.value.route ?: return
         _ride.update { it.copy(progressM = 0.0) }
         saveProgress(0.0)
+        armRun(route, routeKey)
         physics.reset()
         followRoute(route, 0.0)
         AppLog.d(TAG, "Route restarted")
@@ -442,6 +526,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun closeRoute() {
         _rideViewOpen.value = false
+        recorder = null
+        ghostRun = null
+        _ghost.value = null
         _ride.value = RideState()
         resetPhotos(null)
         routeFile.delete()
@@ -468,6 +555,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val progress = prefs.getFloat(KEY_ROUTE_PROGRESS, 0f).toDouble().coerceIn(0.0, route.lengthM)
         AppLog.d(TAG, "Restored route ${describe(route)} at ${(progress / 1000).fmt(2)} km")
         _ride.value = RideState(route = route, progressM = progress)
+        if (progress == 0.0) armRun(route, key)
         followRoute(route, progress)
         restorePhotos(route, key)
     }
@@ -886,6 +974,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    /** The library entry of the current route, if it is in the library. */
+    fun currentLibraryEntry(entries: List<RideLibrary.Entry>): RideLibrary.Entry? = routeKey?.let { k -> entries.firstOrNull { it.id == k } }
+
     /** The library entry made from this sequence, if it was ridden or saved before. */
     fun libraryEntryFor(sequenceId: String): RideLibrary.Entry? =
         _library.value.firstOrNull { it.details.sequenceId == sequenceId }
@@ -1269,8 +1360,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val s = _sim.value
         val status = connection.status.value as? BikeConnection.Status.Connected ?: return
         if (!s.autoResistance) return
+        // In another world the bike resists like the Earth grade that feels the same.
+        val grade = _world.value.effectiveGrade(s.gradePercent, physics.speedMs, worldClockS)
         if (s.useBikeSimulation && status.canSimulateGrade) {
-            connection.setSimulationGrade(s.gradePercent)
+            connection.setSimulationGrade(grade)
             return
         }
         val range = status.resistanceRange
@@ -1280,7 +1373,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             flatLevel = s.flatLevel.coerceIn(range),
             levelsPerPercent = if (range.last > 20) 2.0 else 1.0,
         )
-        val level = mapper.levelFor(s.gradePercent)
+        val level = mapper.levelFor(grade)
         if (level != s.requestedLevel) {
             _sim.update { it.copy(requestedLevel = level) }
             connection.setResistance(level)
@@ -1304,7 +1397,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             val fresh = now - data.timestampMs < STALE_DATA_MS
             val power = if (fresh) data.powerW ?: 0.0 else 0.0
+            worldClockS += dt
+            val world = _world.value
+            physics.params = world.physics(RiderPhysics.Params(), worldClockS)
             val speedMs = physics.step(power, _sim.value.gradePercent, dt)
+            // Gusts change the resistance even on a steady grade.
+            if (world.headwindMs != 0.0 && now - lastWindUpdateMs > WIND_UPDATE_MS) {
+                lastWindUpdateMs = now
+                applyGrade()
+            }
             _sim.update {
                 it.copy(
                     virtualSpeedKmh = speedMs * 3.6,
@@ -1317,6 +1418,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val progress = (ride.progressM + speedMs * dt).coerceAtMost(route.lengthM)
                 _ride.update { it.copy(progressM = progress) }
                 followRoute(route, progress)
+                recorder?.let { rec ->
+                    rec.update(progress, dt, moving = speedMs > MOVING_SPEED_MS)
+                    _ride.update { it.copy(movingSeconds = rec.movingSeconds) }
+                    ghostRun?.let { g ->
+                        _ghost.value = GhostState(
+                            distanceM = g.distanceAt(rec.movingSeconds),
+                            gapS = g.timeAt(progress)?.let { rec.movingSeconds - it },
+                            bestSeconds = g.movingSeconds,
+                        )
+                    }
+                    if (progress >= route.lengthM) finishRun(rec)
+                }
                 if (progress >= route.lengthM) {
                     AppLog.d(TAG, "Route finished")
                     saveProgress(progress)
@@ -1354,6 +1467,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private const val KEY_AUTO_RESISTANCE = "autoResistance"
         private const val KEY_ROUTE_NAME = "routeName"
         private const val KEY_ROUTE_PROGRESS = "routeProgressM"
+        private const val KEY_WORLD = "world"
+        private const val WIND_UPDATE_MS = 3000L
+        private const val MOVING_SPEED_MS = 0.3
         private const val MAX_GPX_BYTES = 30_000_000
         private const val GRADE_CHANGE_THRESHOLD = 0.1
         private const val PROGRESS_SAVE_INTERVAL_MS = 10_000L

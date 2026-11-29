@@ -3,6 +3,7 @@ package org.openscenicride.app.library
 
 import org.openscenicride.app.imagery.PhotoCoverage
 import org.openscenicride.app.imagery.StreetImage
+import org.openscenicride.app.ride.Run
 import org.openscenicride.app.util.Json
 import org.openscenicride.app.util.num
 import org.openscenicride.app.util.str
@@ -46,6 +47,9 @@ class RideLibrary(private val root: File, private val maxHistory: Int = DEFAULT_
         /** Photos kept on the phone for riding without a connection (see [saveOfflinePhoto]). */
         val offlineCount: Int = 0,
         val offlineBytes: Long = 0,
+        /** Finished rides of this route (all worlds), and the best moving time on Earth. */
+        val runCount: Int = 0,
+        val bestSeconds: Double? = null,
     )
 
     /** All rides, most recently used first. */
@@ -95,6 +99,31 @@ class RideLibrary(private val root: File, private val maxHistory: Int = DEFAULT_
     }
 
     fun contains(id: String): Boolean = File(File(root, id), INFO_FILE).isFile
+
+    // --------------------------------------------------------------------------------- runs
+    //
+    // Finished rides of a route, for personal bests and ghosts: `<id>/runs/<start time>.json`.
+    // The most recent [MAX_RUNS] are kept, and always the best of each world.
+
+    fun saveRun(id: String, run: Run) {
+        val dir = File(File(root, id), RUNS_DIR)
+        if (!File(root, id).isDirectory) return
+        dir.mkdirs()
+        File(dir, "${run.startedAt}.json").writeText(Run.toJson(run))
+        val all = runs(id)
+        val keep = (all.sortedByDescending { it.startedAt }.take(MAX_RUNS) +
+            all.filter { it.finished }.groupBy { it.world }.values.mapNotNull { r -> r.minByOrNull { it.movingSeconds } })
+            .map { it.startedAt }.toSet()
+        dir.listFiles()?.forEach { f -> if (f.nameWithoutExtension.toLongOrNull() !in keep) f.delete() }
+    }
+
+    fun runs(id: String): List<Run> =
+        File(File(root, id), RUNS_DIR).listFiles { f -> f.name.endsWith(".json") }.orEmpty()
+            .mapNotNull { runCatching { Run.fromJson(it.readText()) }.getOrNull() }
+
+    /** The fastest finished run in [world], the ghost to race. */
+    fun bestRun(id: String, world: String): Run? =
+        runs(id).filter { it.finished && it.world == world }.minByOrNull { it.movingSeconds }
 
     // ----------------------------------------------------------------------- offline photos
     //
@@ -202,6 +231,8 @@ class RideLibrary(private val root: File, private val maxHistory: Int = DEFAULT_
             photoCount = m.num("photoCount")?.toInt() ?: 0,
             sizeBytes = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() },
             offlineCount = offlineIndex(dir.name)?.size ?: 0,
+            runCount = runs(dir.name).count { it.finished },
+            bestSeconds = bestRun(dir.name, "EARTH")?.movingSeconds,
             offlineBytes = if (offlineDir.isDirectory) offlineDir.walkTopDown().filter { it.isFile }.sumOf { it.length() } else 0,
         )
     }
@@ -215,6 +246,8 @@ class RideLibrary(private val root: File, private val maxHistory: Int = DEFAULT_
         private const val PHOTOS_FILE = "photos.json"
         private const val INFO_FILE = "ride.json"
         private const val OFFLINE_DIR = "offline"
+        private const val RUNS_DIR = "runs"
+        private const val MAX_RUNS = 20
         private const val OFFLINE_INDEX = "offline.json"
 
         /** Identifies a GPX file by checksum and size; the same as the route key used elsewhere. */

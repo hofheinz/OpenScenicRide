@@ -253,7 +253,7 @@ private fun FindRides(vm: MainViewModel, rides: MainViewModel.PhotoRidesState, l
 
 /** A row of mutually exclusive choices, the selected one filled. */
 @Composable
-private fun <T> ChoiceRow(label: String, choices: List<T>, selected: T, text: (T) -> String, onSelect: (T) -> Unit) {
+internal fun <T> ChoiceRow(label: String, choices: List<T>, selected: T, text: (T) -> String, onSelect: (T) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         // One line, scrolling sideways on narrow screens rather than wrapping a button.
@@ -394,6 +394,14 @@ private fun RideCard(
     val colors = MaterialTheme.colorScheme
     val d = entry.details
     Panel {
+        if (entry.bestSeconds != null) {
+            Text(
+                "Best ${org.openscenicride.app.ride.Run.clock(entry.bestSeconds)} · ${entry.runCount} " +
+                    if (entry.runCount == 1) "ride" else "rides",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(d.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, modifier = Modifier.weight(1f))
             StarButton(entry.favorite, onClick = onFavorite)

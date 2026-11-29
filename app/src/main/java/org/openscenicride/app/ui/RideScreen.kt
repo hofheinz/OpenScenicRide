@@ -43,6 +43,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import org.openscenicride.app.ble.BikeConnection
 import org.openscenicride.app.imagery.RideFrames
+import org.openscenicride.app.ride.Run
+import org.openscenicride.app.sim.World
 import org.openscenicride.app.imagery.StreetImage
 import org.openscenicride.app.ui.theme.MetricTextStyle
 import java.util.Locale
@@ -63,6 +65,8 @@ fun RideScreen(vm: MainViewModel) {
     val data by vm.connection.data.collectAsStateWithLifecycle()
     val status by vm.connection.status.collectAsStateWithLifecycle()
     val rideFrames by vm.rideFrames.collectAsStateWithLifecycle()
+    val ghost by vm.ghost.collectAsStateWithLifecycle()
+    val world by vm.world.collectAsStateWithLifecycle()
     val route = ride.route
     if (route == null) {
         LaunchedEffect(Unit) { vm.closeRideView() }
@@ -133,10 +137,21 @@ fun RideScreen(vm: MainViewModel) {
                     Text(" km/h", style = MaterialTheme.typography.titleMedium, color = Color.White, modifier = Modifier.padding(bottom = 8.dp))
                 }
                 Text(
-                    String.format(Locale.getDefault(), "%+.1f %% grade", sim.gradePercent),
+                    String.format(Locale.getDefault(), "%+.1f %% grade", sim.gradePercent) +
+                        if (world != World.EARTH) " · ${world.label}" else "",
                     style = MaterialTheme.typography.titleMedium,
                     color = Color.White,
                 )
+                ride.movingSeconds?.takeIf { it > 0 }?.let { t ->
+                    Text("Time ${Run.clock(t)}", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                }
+                ghost?.gapS?.let { gap ->
+                    Text(
+                        "Ghost ${Run.gap(gap)}",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = if (gap <= 0) MaterialTheme.colorScheme.primary else Color(0xFFFFB4A9),
+                    )
+                }
             }
 
             // Top right: leave.
@@ -179,7 +194,8 @@ fun RideScreen(vm: MainViewModel) {
                         valueRange = 0f..route.lengthM.toFloat(),
                     )
                 }
-                ElevationProfile(route, dragM?.toDouble() ?: progress, Modifier.fillMaxWidth().height(44.dp))
+                ElevationProfile(route, dragM?.toDouble() ?: progress, Modifier.fillMaxWidth().height(44.dp), ghostM = ghost?.distanceM)
+                if (ride.finished) ride.finishNote?.let { Text(it, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary) }
                 val note = when {
                     status is BikeConnection.Status.Reconnecting -> "The console is asleep; pedal to wake it."
                     status !is BikeConnection.Status.Connected -> "The bike is not connected, so the ride does not move."

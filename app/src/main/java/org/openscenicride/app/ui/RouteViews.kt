@@ -34,7 +34,10 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.openscenicride.app.imagery.PhotoCoverage
+import org.openscenicride.app.library.RideLibrary
+import org.openscenicride.app.ride.Run
 import org.openscenicride.app.route.Route
+import org.openscenicride.app.sim.World
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -53,6 +56,10 @@ internal fun RoutePanel(
     }
     val openFile = { picker.launch(arrayOf("*/*")) }
     val colors = MaterialTheme.colorScheme
+    val ghost by vm.ghost.collectAsStateWithLifecycle()
+    val world by vm.world.collectAsStateWithLifecycle()
+    val library by vm.library.collectAsStateWithLifecycle()
+    val libraryEntry = vm.currentLibraryEntry(library)
     val photos by vm.photos.collectAsStateWithLifecycle()
 
     Panel {
@@ -93,7 +100,9 @@ internal fun RoutePanel(
                 ride.progressM,
                 Modifier.fillMaxWidth().height(120.dp),
                 selection = if (trimming) section.start.toDouble()..section.endInclusive.toDouble() else null,
+                ghostM = ghost?.distanceM,
             )
+            RunLine(ride, ghost, libraryEntry)
             photos.report?.let { CoverageStrip(it, Modifier.fillMaxWidth().height(8.dp)) }
             Text(
                 "${route.minElevationM.format(0)}–${route.maxElevationM.format(0)} m above sea level",
@@ -118,7 +127,21 @@ internal fun RoutePanel(
                 )
             }
             if (ride.finished) {
-                Text("Route finished. Well ridden!", style = MaterialTheme.typography.titleMedium, color = colors.primary)
+                Text(
+                    ride.finishNote ?: "Route finished. Well ridden!",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.primary,
+                )
+            }
+            ChoiceRow(
+                label = "World",
+                choices = World.entries,
+                selected = world,
+                text = { it.label },
+                onSelect = vm::setWorld,
+            )
+            if (world != World.EARTH) {
+                Text(world.description, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
             Button(onClick = vm::openRideView, modifier = Modifier.fillMaxWidth()) { Text("Start ride view") }
             if (trimming) {
@@ -162,6 +185,8 @@ internal fun ElevationProfile(
     modifier: Modifier = Modifier,
     /** A section to highlight (metres); the rest of the profile is dimmed. */
     selection: ClosedFloatingPointRange<Double>? = null,
+    /** Where the ghost (best earlier run) is, drawn as a second, paler marker. */
+    ghostM: Double? = null,
 ) {
     val profile = remember(route) { route.profile(PROFILE_POINTS) }
     val colors = MaterialTheme.colorScheme
@@ -169,6 +194,7 @@ internal fun ElevationProfile(
     val areaColor = colors.secondary.copy(alpha = 0.18f)
     val doneColor = colors.primary.copy(alpha = 0.30f)
     val markerColor = colors.primary
+    val ghostColor = colors.onSurface.copy(alpha = 0.45f)
     val dimColor = colors.background.copy(alpha = 0.7f)
     val markerElevation = route.at(progressM).elevationM
 
@@ -201,6 +227,11 @@ internal fun ElevationProfile(
             val x1 = (selection.endInclusive / route.lengthM).toFloat().coerceIn(0f, 1f) * w
             drawRect(dimColor, topLeft = Offset(0f, 0f), size = Size(x0, h))
             drawRect(dimColor, topLeft = Offset(x1, 0f), size = Size(w - x1, h))
+        }
+        if (ghostM != null) {
+            val gx = (ghostM / route.lengthM).toFloat().coerceIn(0f, 1f) * w
+            drawLine(ghostColor, Offset(gx, 0f), Offset(gx, h), strokeWidth = 1.5.dp.toPx())
+            drawCircle(ghostColor, radius = 4.dp.toPx(), center = Offset(gx, y(route.at(ghostM).elevationM)))
         }
         drawLine(markerColor, Offset(px, 0f), Offset(px, h), strokeWidth = 1.5.dp.toPx())
         drawCircle(markerColor, radius = 5.dp.toPx(), center = Offset(px, y(markerElevation)))
@@ -292,4 +323,22 @@ private fun SectionSlider(
     onChange: (ClosedFloatingPointRange<Float>) -> Unit,
 ) {
     RangeSlider(value = section, onValueChange = onChange, valueRange = 0f..lengthM)
+}
+
+/** Time of the current run, the gap to the ghost, and the best time so far. */
+@Composable
+internal fun RunLine(ride: MainViewModel.RideState, ghost: MainViewModel.GhostState?, entry: RideLibrary.Entry?) {
+    val parts = listOfNotNull(
+        ride.movingSeconds?.takeIf { it > 0 }?.let { "Time ${Run.clock(it)}" },
+        ghost?.gapS?.takeIf { ride.movingSeconds != null }?.let { "ghost ${Run.gap(it)}" },
+        (ghost?.bestSeconds ?: entry?.bestSeconds)?.let { "best ${Run.clock(it)}" },
+        entry?.runCount?.takeIf { it > 0 }?.let { "$it ${if (it == 1) "ride" else "rides"}" },
+    )
+    if (parts.isEmpty()) return
+    val ahead = ghost?.gapS?.let { it <= 0 } ?: false
+    Text(
+        parts.joinToString(" · "),
+        style = MaterialTheme.typography.bodyMedium,
+        color = if (ahead) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+    )
 }
