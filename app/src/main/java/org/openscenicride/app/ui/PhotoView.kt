@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.openscenicride.app.imagery.PanoramaCrop
 import org.openscenicride.app.imagery.PhotoLoader
@@ -39,7 +40,13 @@ const val PANORAMA_FOV_DEG = 100.0
  * flat photos are cropped to fill the view. A new photo fades in over the previous one.
  */
 @Composable
-fun StreetPhoto(loader: PhotoLoader, photo: StreetImage, headingDeg: Double, modifier: Modifier = Modifier) {
+fun StreetPhoto(
+    loader: PhotoLoader,
+    photo: StreetImage,
+    headingDeg: Double,
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 16.dp,
+) {
     var shown by remember { mutableStateOf<Shown?>(null) }
     var failed by remember { mutableStateOf(false) }
     LaunchedEffect(photo.id) {
@@ -52,7 +59,7 @@ fun StreetPhoto(loader: PhotoLoader, photo: StreetImage, headingDeg: Double, mod
             failed = true
         }
     }
-    Box(modifier.clip(RoundedCornerShape(16.dp)).background(Color.Black)) {
+    Box(modifier.clip(RoundedCornerShape(cornerRadius)).background(Color.Black)) {
         Crossfade(targetState = shown, animationSpec = tween(450), label = "street-photo") { current ->
             if (current != null) {
                 // Each photo keeps the direction it was loaded for, also while it fades out.

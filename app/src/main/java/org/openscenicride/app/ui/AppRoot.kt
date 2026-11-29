@@ -84,9 +84,11 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
     }
 
     val status by vm.connection.status.collectAsStateWithLifecycle()
+    val rideViewOpen by vm.rideViewOpen.collectAsStateWithLifecycle()
     val keepAwake = status is BikeConnection.Status.Connected ||
         status is BikeConnection.Status.Connecting ||
-        status is BikeConnection.Status.Reconnecting
+        status is BikeConnection.Status.Reconnecting ||
+        rideViewOpen
     val view = LocalView.current
     DisposableEffect(keepAwake) {
         view.keepScreenOn = keepAwake
@@ -106,6 +108,12 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
             handledRideReady = rideReady
             screen = Screen.BIKE
         }
+    }
+
+    // The ride view takes the whole screen, above the tabs; back returns to them.
+    if (rideViewOpen) {
+        RideScreen(vm)
+        return
     }
 
     Scaffold(topBar = { TopBar(screen) { screen = it } }) { padding ->

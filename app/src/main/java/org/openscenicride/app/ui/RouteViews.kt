@@ -106,6 +106,7 @@ internal fun RoutePanel(
             if (ride.finished) {
                 Text("Route finished. Well ridden!", style = MaterialTheme.typography.titleMedium, color = colors.primary)
             }
+            Button(onClick = vm::openRideView, modifier = Modifier.fillMaxWidth()) { Text("Start ride view") }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = vm::restartRoute) { Text("Restart") }
                 OutlinedButton(onClick = openFile, enabled = !ride.loading) { Text("Other route") }

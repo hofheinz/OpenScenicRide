@@ -18,7 +18,9 @@ ride along one (section 5c). Build 6 fixed elevation errors (HTTP 429) and added
 gives the ride list real lengths (they were lower bounds off by up to 50×), and makes the app
 run on Android 8+ and on tablets in landscape (section 5e); tested OK on the phone. Build 8 adds
 the back button behaviour, a road-type filter and search radius for photo rides, and a ride
-library (history and favourites, section 5f). Its first test is pending.
+library (history and favourites, section 5f); tested. Build 9 fixes rides built from scattered
+photo collections (a "150 km" ride near Haiger that led to Spain) and adds sorting and
+favourites from the search. Build 10 adds the **ride view** (section 5g). Both pending test.
 
 ## 1. Goal
 
@@ -348,6 +350,24 @@ the way, from one camera, in one light. It complements planned routes; it does n
   only on the Bike tab does it leave the app (`BackHandler` in AppRoot and RidesScreen; the
   inner one is registered later and runs first).
 
+## 5g. Ride view (build 10)
+
+- "Start ride view" in the route panel opens `ui/RideScreen.kt` over the whole screen (system
+  bars hidden, a swipe shows them; back or "✕ Close" returns; the screen stays on).
+- Photos: `MainViewModel.RideFrames` holds a frame every 10 m along the route
+  (`Sequences.framesAlongRoute(…, skipRepeats = false)`: nearest photo within 20 m, preferring
+  one facing the route's direction measured over ±15 m). The frame at the current route
+  progress is shown with `StreetPhoto` (crossfade); 360° photos turned to that direction.
+  More than 25 m past the last frame (a gap), the still map with the position shows instead.
+  The next 15 frames (~150 m) are loaded ahead. Frames are rebuilt whenever the route's photo
+  list changes (route opened, cache restored, coverage check).
+- Overlay: top left virtual speed (larch) and grade; bottom power, cadence, heart rate, level,
+  distance, elevation profile with position, a note (bike not connected, console asleep, no
+  photos here) and the photo credit.
+- Known limits: switching between photo and map at gaps recreates the map each time; photos
+  change at most every 10 m (no in-between zoom yet); no foreground service, so the ride stops
+  if the app goes to the background.
+
 ## 6. Code map
 
 ```
@@ -382,7 +402,8 @@ app/src/main/java/org/openscenicride/app/
   imagery/PanoramaCrop.kt      Which part of a photo to show (unit-tested)
   ui/                          MainViewModel, AppRoot, BikeScreens, RouteViews (route panel,
                                map, elevation profile, photo coverage), RidesScreen (search,
-                               preview), PhotoView, RouteMap, LogScreen, theme/
+                               library, preview), RideScreen (ride view), PhotoView, RouteMap,
+                               LogScreen, theme/
 samples/
   test-hills.gpx               Synthetic 8 km course with known grades (not a real road; it
                                starts at 0° N 0° E), used by RouteTest and for bike tests
@@ -421,8 +442,8 @@ quiet overlay of 3–4 figures.
    provider; coverage check along the route with log summary and cached photo list (tested:
    works; Haiger–Herborn has little coverage); photo rides (tested in build 5, fixed in build 6).
    *Done, pending test:* preview slideshow, maps, photo loading and 360° cropping (section 5d).
-   *Next:* the ride player itself: full-screen photo driven by route progress, prefetching
-   ahead, figures overlaid; map fallback where there are no photos.
+   *Done, pending test:* the ride view (section 5g). *Next:* smoother transitions (zoom between
+   photos), offline photos for favourites, foreground service, KartaView as a second source.
    *Next:* prefetch and cache images along the route; choose the image by position and
    heading (360° panoramas cropped to the direction of travel); smooth crossfade/zoom player;
    map fallback where there is no coverage; attribution and licence display. Mapillary is
@@ -460,7 +481,18 @@ use. Before distributing the app publicly, create a private key, store it as a G
 secret, and change `app/build.gradle.kts` to read it from there. Changing the key means
 uninstalling the old app once.
 
-## 10. Test checklist (v0.3, build 8: back button, road filter, radius, library)
+## 10. Test checklist (v0.3, builds 9 and 10)
+
+1. Rides → Find near Haiger with 20 km: no "150 km" MapComplete entry (a note says collections
+   were left out); "Nearest first" orders by distance; the radius buttons stay on one line.
+2. ☆ Favourite on a search result (or in its preview) saves it: it appears under Favourites
+   without becoming the current route.
+3. Ride a photo sequence, connect the bike, tap "Start ride view" in the route panel. The photo
+   fills the screen and moves on as you pedal; figures in the corners; back closes it.
+4. A GPX route with few photos: the map shows on stretches without photos.
+5. Send a log.
+
+## 10a. Earlier checklist (v0.3, build 8: back button, road filter, radius, library)
 
 1. Back button: in a preview it closes the preview; on the Rides or Log tab it goes to the Bike
    tab; on the Bike tab it leaves the app.

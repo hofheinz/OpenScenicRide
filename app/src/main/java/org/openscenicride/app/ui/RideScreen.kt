@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package org.openscenicride.app.ui
+
+import android.app.Activity
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
+import org.openscenicride.app.ble.BikeConnection
+import org.openscenicride.app.ui.theme.MetricTextStyle
+import java.util.Locale
+
+
+/**
+ * The ride: the street photo for the current position fills the screen, turned to the direction
+ * of travel, and moves on as the virtual rider does. A quiet overlay shows the figures that
+ * matter while riding. Where the route has no photos, the map takes the photo's place.
+ */
+@Composable
+fun RideScreen(vm: MainViewModel) {
+    BackHandler { vm.closeRideView() }
+    ImmersiveWhileShown()
+
+    val ride by vm.ride.collectAsStateWithLifecycle()
+    val sim by vm.sim.collectAsStateWithLifecycle()
+    val data by vm.connection.data.collectAsStateWithLifecycle()
+    val status by vm.connection.status.collectAsStateWithLifecycle()
+    val rideFrames by vm.rideFrames.collectAsStateWithLifecycle()
+    val route = ride.route
+    if (route == null) {
+        LaunchedEffect(Unit) { vm.closeRideView() }
+        return
+    }
+    val progress = ride.progressM
+    val frames = rideFrames
+    val frame = frames?.at(progress)
+    val photo = frame?.let { frames.photos[it.photoIndex] }
+
+    // Load the photos of the next ~150 m before they are needed.
+    LaunchedEffect(frames, frame?.photoIndex) {
+        val f = frames ?: return@LaunchedEffect
+        val urls = ((1..PREFETCH_FRAMES).mapNotNull { k -> f.at(progress + k * MainViewModel.RIDE_FRAME_SPACING_M) })
+            .mapNotNull { f.photos[it.photoIndex].sdUrl }
+            .distinct()
+        for (url in urls) launch { vm.photoLoader.load(url) }
+    }
+
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        if (frame != null && photo != null) {
+            StreetPhoto(vm.photoLoader, photo, frame.headingDeg, Modifier.fillMaxSize(), cornerRadius = 0.dp)
+        } else {
+            val path = remember(route) { route.pathPoints() }
+            val here = route.at(progress)
+            RouteMap(path = path, position = here.lat to here.lon, modifier = Modifier.fillMaxSize(), interactive = false)
+        }
+
+        Box(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp)) {
+            // Top left: the figure that matters most, and the road.
+            OverlayPanel(Modifier.align(Alignment.TopStart)) {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        sim.virtualSpeedKmh.format(1),
+                        style = MetricTextStyle,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(" km/h", style = MaterialTheme.typography.titleMedium, color = Color.White, modifier = Modifier.padding(bottom = 8.dp))
+                }
+                Text(
+                    String.format(Locale.getDefault(), "%+.1f %% grade", sim.gradePercent),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                )
+            }
+
+            // Top right: leave.
+            TextButton(onClick = vm::closeRideView, modifier = Modifier.align(Alignment.TopEnd)) {
+                Text("✕ Close", color = Color.White)
+            }
+
+            // Bottom: the other figures, progress and the profile.
+            OverlayPanel(Modifier.align(Alignment.BottomCenter).fillMaxWidth().widthIn(max = 900.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    Figure("Power", data.powerW?.let { (if (data.powerIsEstimated) "≈" else "") + it.format(0) }, "W")
+                    Figure("Cadence", data.cadenceRpm?.format(0), "rpm")
+                    Figure("Heart", data.heartRateBpm?.toString(), "bpm")
+                    Figure("Level", data.resistanceLevel?.toString(), "")
+                }
+                Text(
+                    "${(progress / 1000).format(2)} of ${(route.lengthM / 1000).format(1)} km" +
+                        if (ride.finished) " · finished" else "",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White,
+                )
+                ElevationProfile(route, progress, Modifier.fillMaxWidth().height(44.dp))
+                val note = when {
+                    status is BikeConnection.Status.Reconnecting -> "The console is asleep; pedal to wake it."
+                    status !is BikeConnection.Status.Connected -> "The bike is not connected, so the ride does not move."
+                    photo == null && frames != null && frames.frames.isNotEmpty() -> "No street photos on this stretch."
+                    frames == null || frames.frames.isEmpty() -> "No street photos for this route; showing the map."
+                    else -> null
+                }
+                note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
+                photo?.let {
+                    Text(photoCredit(it), style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.7f), maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+/** Hides the status and navigation bars while the ride view is shown; a swipe brings them back. */
+@Composable
+private fun ImmersiveWhileShown() {
+    val view = LocalView.current
+    DisposableEffect(view) {
+        val window = (view.context as? Activity)?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller?.hide(WindowInsetsCompat.Type.systemBars())
+        onDispose { controller?.show(WindowInsetsCompat.Type.systemBars()) }
+    }
+}
+
+@Composable
+private fun OverlayPanel(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color.Black.copy(alpha = 0.45f))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) { content() }
+}
+
+@Composable
+private fun Figure(label: String, value: String?, unit: String) {
+    Column {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.7f))
+        Text(
+            (value ?: "–") + if (unit.isNotEmpty()) " $unit" else "",
+            style = MaterialTheme.typography.titleLarge,
+            color = Color.White,
+        )
+    }
+}
+
+/** How many frames (of 10 m) ahead to load. */
+private const val PREFETCH_FRAMES = 15
+

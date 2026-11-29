@@ -340,6 +340,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             routeImages = photos
             logCoverage(route, photos, report)
             _photos.value = PhotoState(report = report)
+            updateRideFrames(route, photos, key)
         }
         return route
     }
@@ -354,6 +355,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun closeRoute() {
+        _rideViewOpen.value = false
         _ride.value = RideState()
         resetPhotos(null)
         routeFile.delete()
@@ -445,6 +447,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             routeImages = images
             logCoverage(route, images, report)
             _photos.value = PhotoState(report = report, failedRequests = failed)
+            updateRideFrames(route, images, key)
             withContext(Dispatchers.IO) {
                 runCatching { if (rideLibrary.contains(key)) rideLibrary.savePhotos(key, images) }
             }
@@ -905,6 +908,58 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         routeKey = key
         routeImages = emptyList()
         _photos.value = PhotoState()
+        _rideFrames.value = null
+    }
+
+    // ---------------------------------------------------------------------------- ride view
+
+    /** Photos for the ride view: one frame every [RIDE_FRAME_SPACING_M] along the route. */
+    class RideFrames(val routeKey: String, val photos: List<StreetImage>, val frames: List<Sequences.Frame>) {
+        /**
+         * The frame to show at [distanceM], or null where the route has no photo nearby (the
+         * ride view then shows the map).
+         */
+        fun at(distanceM: Double): Sequences.Frame? {
+            if (frames.isEmpty()) return null
+            var lo = 0
+            var hi = frames.size - 1
+            if (frames[0].distanceM > distanceM + RIDE_FRAME_SPACING_M / 2) return null
+            while (lo < hi) {
+                val mid = (lo + hi + 1) ushr 1
+                if (frames[mid].distanceM <= distanceM + RIDE_FRAME_SPACING_M / 2) lo = mid else hi = mid - 1
+            }
+            val f = frames[lo]
+            return if (distanceM - f.distanceM > RIDE_FRAME_GAP_M) null else f
+        }
+    }
+
+    private val _rideFrames = MutableStateFlow<RideFrames?>(null)
+    val rideFrames: StateFlow<RideFrames?> = _rideFrames.asStateFlow()
+
+    private val _rideViewOpen = MutableStateFlow(false)
+    val rideViewOpen: StateFlow<Boolean> = _rideViewOpen.asStateFlow()
+
+    fun openRideView() {
+        if (_ride.value.route == null) return
+        _rideViewOpen.value = true
+        AppLog.d(TAG, "Ride view opened (${_rideFrames.value?.frames?.size ?: 0} photo frames)")
+    }
+
+    fun closeRideView() {
+        _rideViewOpen.value = false
+    }
+
+    private suspend fun updateRideFrames(route: Route, photos: List<StreetImage>, key: String) {
+        val frames = withContext(Dispatchers.Default) {
+            Sequences.framesAlongRoute(route, photos, RIDE_FRAME_SPACING_M, skipRepeats = false)
+        }
+        if (routeKey != key) return
+        _rideFrames.value = RideFrames(key, photos, frames)
+        AppLog.d(
+            TAG,
+            "Ride view: photo frames along ${(frames.size * RIDE_FRAME_SPACING_M / 1000).fmt(1)} of " +
+                "${(route.lengthM / 1000).fmt(1)} km",
+        )
     }
 
     private suspend fun restorePhotos(route: Route, key: String) {
@@ -916,6 +971,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (routeKey != key) return
         routeImages = images
         _photos.value = PhotoState(report = report)
+        updateRideFrames(route, images, key)
         AppLog.d(
             TAG,
             "Restored ${images.size} cached Panoramax photos: forward coverage ${pct(report.forwardFraction)}",
@@ -1094,6 +1150,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private const val MAX_GPX_BYTES = 30_000_000
         private const val GRADE_CHANGE_THRESHOLD = 0.1
         private const val PROGRESS_SAVE_INTERVAL_MS = 10_000L
+        const val RIDE_FRAME_SPACING_M = 10.0
+        /** Further than this past the last photo frame, the ride view shows the map instead. */
+        const val RIDE_FRAME_GAP_M = 25.0
         private const val PHOTO_PARALLEL_REQUESTS = 3
         private const val PHOTO_SEARCH_LIMIT = 1000
         private const val PREVIEW_FRAME_SPACING_M = 30.0
