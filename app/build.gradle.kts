@@ -19,7 +19,7 @@ android {
         minSdk = 33
         targetSdk = 35
         versionCode = ciBuildNumber ?: 1
-        versionName = "0.2.${ciBuildNumber ?: 0}"
+        versionName = "0.3.${ciBuildNumber ?: 0}"
     }
 
     // One shared key for local and CI builds so updates install over each other.

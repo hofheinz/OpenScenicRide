@@ -186,4 +186,22 @@ class RouteTest {
         assertEquals(450.0 + 105.0, route.maxElevationM, 1.0)
         assertTrue(route.totalAscentM in 115.0..130.0)
     }
+
+    @Test
+    fun realBrouterRouteHaigerHerborn() {
+        val file = listOf("../samples/haiger-herborn.gpx", "samples/haiger-herborn.gpx").map(::File).first { it.exists() }
+        val route = Route.fromGpx(file.readBytes(), "unused")
+        assertEquals("Haiger -> Herborn (14,6 km)", route.name)
+        // BRouter itself reports 14 584 m; dropping sub-metre duplicate points shortens it a little.
+        assertEquals(14_584.0, route.lengthM, 60.0)
+        assertTrue(route.hasElevation)
+        assertTrue("ascent ${route.totalAscentM}", route.totalAscentM in 40.0..80.0)
+        var steepest = 0.0
+        var d = 0.0
+        while (d <= route.lengthM) {
+            steepest = maxOf(steepest, abs(route.at(d).gradePercent))
+            d += 10.0
+        }
+        assertTrue("steepest grade $steepest %", steepest < 12.0)
+    }
 }

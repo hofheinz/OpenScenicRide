@@ -8,9 +8,10 @@ failed, the error output from GitHub Actions. The repository is public at
 (section 11).
 
 Last updated: 29 November 2026. Milestone 1 tested on the bike (build 1). v0.2 tested on the bike
-(build 2): routes, profile and grade-driven resistance work; stopping caused a beep-and-reset
-loop and lost resistance, both traced to the console's "start state" (section 4) and fixed in
-build 3, which also opens GPX files from other apps. Build 3's bike test is pending.
+(builds 2 and 3): routes, profile, grade-driven resistance, pausing and reconnecting all work
+(the beep-and-reset loop of build 2 is explained in section 4). Milestone 3 has started with
+v0.3: a Panoramax photo-coverage check along the route (section 5b). Its first test, on the
+Haiger–Herborn sample route, is pending.
 
 ## 1. Goal
 
@@ -47,9 +48,13 @@ the owner's bike but is a bridge and clunky to set up, which is why this app exi
 - **Official app:** Domyos E-Connected (shows up as "Domyos E-connected FR Mobile (Android)").
 - **QZ works with this bike**, so QZ's protocol code is the reference implementation.
 - **Phone:** Samsung Galaxy S24+, latest Android available for it.
-- **Imagery:** Panoramax and Mapillary. Image quality and smooth integration matter more than
-  coverage. Imagery sources must be pluggable. **No Google API key**; the app must work
-  without one.
+- **Imagery:** Panoramax. The owner prefers not to create a Mapillary developer account, so
+  Mapillary (which needs a client token) is out for now; the provider interface keeps the door
+  open. Image quality and smooth integration matter more than coverage. Imagery sources must be
+  pluggable. **No Google API key**; the app must work without one.
+- **Test routes:** the owner lives near Haiger (35708, Hesse). `samples/haiger-herborn.gpx`
+  (14.6 km along the Dill valley, planned with BRouter-Web) is the reference real route. If
+  Panoramax has too little there, the fallback is a route in Zurich.
 - **Routes:** planning inside the app must be possible and comfortable.
 - **Ride feel:** ups and downs that adjust the bike's resistance, automatically if possible.
   Desired but not crucial.
@@ -70,8 +75,8 @@ the owner's bike but is a bridge and clunky to set up, which is why this app exi
 
 Planned for later milestones (to be verified when implemented): MapLibre Native for maps with
 OpenFreeMap vector tiles (no key), BRouter for cycling routes with elevation (public server
-`brouter.de`, URL configurable), Panoramax API (no key), Mapillary Graph API v4 (free client
-token entered by the user in settings).
+`brouter.de`, URL configurable), Panoramax API (no key, in use since v0.3). Mapillary Graph API
+v4 would need a client token from a developer account; dropped for now (owner's choice).
 
 ## 4. Bike protocols as implemented
 
@@ -179,6 +184,31 @@ Ported from QZ `src/devices/domyosbike/domyosbike.cpp`.
   is open (section 7, milestone 2). The grade is pushed to the resistance logic whenever it
   changes by 0.1 % or more; the Domyos path only sends a command when the level changes.
 
+## 5b. Street-level photos (`imagery/`)
+
+- `ImageryProvider` is the pluggable interface (`search(box, limit)` → `StreetImage`s);
+  `StreetImage` holds position, camera direction (`view:azimuth`), 360° flag, capture date,
+  sequence, `thumb`/`sd`/`hd` URLs, licence, producer and host.
+- `PanoramaxProvider` queries the federated catalogue
+  `https://api.panoramax.xyz/api/search?bbox=west,south,east,north&limit=N` (STAC; the answer is
+  a GeoJSON FeatureCollection). This is the same call the official web viewer makes. 360° is
+  `properties.pers:interior_orientation.field_of_view` = 360. Host and producer come from
+  `providers[].roles`. Photos stay on the instance that hosts them (the URLs say which).
+- `PhotoCoverage.queryBoxes` cuts the route into 250 m pieces, each a bounding box widened by
+  30 m (59 searches for Haiger–Herborn); the app runs 3 at a time, with up to 1000 photos each.
+  `PhotoCoverage.analyse` samples the route every 20 m: a sample is *covered* if a photo is
+  within 20 m, and *covered facing forward* if that photo is 360° or looks within 60° of the
+  direction of travel. The route panel shows both percentages and a strip under the elevation
+  profile (green: photos ahead; blue: photos looking elsewhere; grey: none).
+- The photo list is cached as `routes/current-photos.json`, keyed by the GPX's CRC32 and size,
+  and restored with the route. The log gets a summary: counts, 360° share, date range, forward
+  coverage per km, licences, hosts, and three example photo URLs.
+- `util/Json.kt` is a small JSON reader/writer, because Android's `org.json` does not run in
+  plain JVM unit tests.
+- Real Panoramax answers for local experiments: the npm package `@panoramax/web-viewer@4.1.0`
+  ships one in `tests/data/Viewer_pictures_1.json` (npm is reachable from Claude's sandbox;
+  Panoramax itself is not).
+
 ## 6. Code map
 
 ```
@@ -199,6 +229,11 @@ app/src/main/java/org/openscenicride/app/
     Gpx.kt                     GPX 1.0/1.1 reader (SAX: runs on Android and in JVM tests)
     Route.kt                   Distance, smoothed elevation and grade, position and heading
                                along the route (unit-tested)
+  imagery/
+    StreetImage.kt             Photo model, GeoBox, ImageryProvider interface
+    PanoramaxProvider.kt       Panoramax search and parsing (unit-tested)
+    PhotoCoverage.kt           Search boxes along a route, coverage analysis, cache file
+  util/Json.kt                 Small JSON reader/writer (unit-tested)
   log/                         AppLog (in-app log), LogExport (share file / copy)
   ui/                          MainViewModel, AppRoot, BikeScreens, RouteViews (route panel and
                                elevation profile), LogScreen, theme/
@@ -232,14 +267,16 @@ quiet overlay of 3–4 figures.
    with progress; resistance from the route's grade. *Still to do:* MapLibre map (OpenFreeMap
    tiles); a proper ride screen; foreground service so rides survive screen-off and leaving
    the app; a route library instead of the single current route.
-   *Build 3:* GPX files open from file managers and "Share" in other apps (VIEW and SEND
+   *Build 3 (tested OK):* GPX files open from file managers and "Share" in other apps (VIEW and SEND
    intent filters, `singleTask` so the running bike connection keeps going); the route panel
    also shows before connecting; opening a route switches on "Change resistance with the
    grade", and the route panel says so when it is off.
-3. **Street-level photos.** `ImageryProvider` interface; Panoramax provider (no key); Mapillary
-   provider (user's free token); prefetch and cache along the route; choose the image by
-   position and heading; smooth crossfade/zoom player; map fallback where there is no coverage;
-   attribution and licence display.
+3. **Street-level photos (v0.3, current).** *Done, pending test:* `ImageryProvider` interface;
+   Panoramax provider; coverage check along the route with log summary and cached photo list.
+   *Next:* prefetch and cache images along the route; choose the image by position and
+   heading (360° panoramas cropped to the direction of travel); smooth crossfade/zoom player;
+   map fallback where there is no coverage; attribution and licence display. Mapillary is
+   dropped for now (section 2).
 4. **Route planning.** Tap waypoints on the map; BRouter routing with bike profiles and
    elevation; route library; show photo coverage along candidate routes (quality over
    coverage).
@@ -266,7 +303,17 @@ use. Before distributing the app publicly, create a private key, store it as a G
 secret, and change `app/build.gradle.kts` to read it from there. Changing the key means
 uninstalling the old app once.
 
-## 10. Test checklist (v0.2, build 3)
+## 10. Test checklist (v0.3)
+
+1. Install the latest build. Open `samples/haiger-herborn.gpx` (download it from GitHub like the
+   test course, or it may still be open from before).
+2. In the route panel, tap "Check street photos (Panoramax)". It runs 59 searches; expect
+   10–30 s on a good connection.
+3. Note the two percentages and look at the strip under the profile. Then Log tab → Share log
+   and send it to Claude: the log has the per-km coverage, dates, licences and three example
+   photo links to judge quality.
+
+## 10a. Earlier checklist (v0.2, build 3)
 
 1. Install the APK from the "latest" release (it installs over the previous build).
 2. Connect as before (protocol: Automatic).

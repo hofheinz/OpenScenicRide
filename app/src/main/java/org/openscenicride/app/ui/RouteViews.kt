@@ -9,20 +9,26 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import org.openscenicride.app.imagery.PhotoCoverage
 import org.openscenicride.app.route.Route
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 /** Open a GPX file, or show the route being ridden with its elevation profile and progress. */
 @Composable
@@ -39,6 +45,7 @@ internal fun RoutePanel(
     }
     val openFile = { picker.launch(arrayOf("*/*")) }
     val colors = MaterialTheme.colorScheme
+    val photos by vm.photos.collectAsStateWithLifecycle()
 
     Panel {
         val route = ride.route
@@ -63,11 +70,13 @@ internal fun RoutePanel(
                 color = colors.onSurfaceVariant,
             )
             ElevationProfile(route, ride.progressM, Modifier.fillMaxWidth().height(120.dp))
+            photos.report?.let { CoverageStrip(it, Modifier.fillMaxWidth().height(8.dp)) }
             Text(
                 "${route.minElevationM.format(0)}–${route.maxElevationM.format(0)} m above sea level",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
             )
+            PhotoSection(photos, onCheck = vm::checkPhotos)
             if (!route.hasElevation) {
                 Text(
                     "This file has no elevation data, so the route rides flat.",
@@ -138,3 +147,75 @@ internal fun ElevationProfile(route: Route, progressM: Double, modifier: Modifie
 
 private const val PROFILE_POINTS = 300
 private const val MIN_VERTICAL_SPAN_M = 50.0
+
+/** What Panoramax has along the route: a check button, progress, or the result. */
+@Composable
+private fun PhotoSection(photos: MainViewModel.PhotoState, onCheck: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val report = photos.report
+    when {
+        photos.checking -> {
+            Text(
+                "Looking for Panoramax photos along the route… ${photos.done} of ${photos.total}",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+            LinearProgressIndicator(
+                progress = { if (photos.total == 0) 0f else photos.done.toFloat() / photos.total },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        report != null -> {
+            Text(
+                "Street photos: along ${percent(report.coveredFraction)} of the route, " +
+                    "${percent(report.forwardFraction)} facing your way",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            val years = listOfNotNull(report.oldest?.take(4), report.newest?.take(4)).distinct().joinToString("–")
+            Text(
+                "${report.nearbyCount} Panoramax photos" +
+                    (if (report.panoramaCount > 0) ", ${report.panoramaCount} of them 360°" else "") +
+                    (if (years.isNotEmpty()) ", taken $years" else "") +
+                    ". Green: photos looking ahead; blue: photos looking elsewhere.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+            if (photos.failedRequests > 0) {
+                Text(
+                    "${photos.failedRequests} searches failed, so there may be more photos than shown.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.error,
+                )
+            }
+            TextButton(onClick = onCheck) { Text("Check photos again") }
+        }
+        else -> {
+            photos.error?.let { Notice(it, isError = true) }
+            OutlinedButton(onClick = onCheck) { Text("Check street photos (Panoramax)") }
+        }
+    }
+}
+
+/** One coloured cell per stretch of route: photos ahead, photos facing elsewhere, or none. */
+@Composable
+private fun CoverageStrip(report: PhotoCoverage.Report, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    val ahead = colors.tertiary
+    val elsewhere = colors.secondary.copy(alpha = 0.5f)
+    val none = colors.outline.copy(alpha = 0.25f)
+    Canvas(modifier) {
+        val n = report.covered.size
+        if (n == 0) return@Canvas
+        val cell = size.width / n
+        for (i in 0 until n) {
+            val color = when {
+                report.coveredForward[i] -> ahead
+                report.covered[i] -> elsewhere
+                else -> none
+            }
+            drawRect(color, topLeft = Offset(i * cell, 0f), size = Size(cell + 0.5f, size.height))
+        }
+    }
+}
+
+private fun percent(f: Double) = "${(f * 100).roundToInt()} %"
