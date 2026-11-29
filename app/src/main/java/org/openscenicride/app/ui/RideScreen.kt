@@ -43,6 +43,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import org.openscenicride.app.ble.BikeConnection
 import org.openscenicride.app.imagery.RideFrames
+import org.openscenicride.app.scene.TerrainTiles
+import androidx.compose.runtime.saveable.rememberSaveable
 import org.openscenicride.app.ride.Run
 import org.openscenicride.app.sim.World
 import org.openscenicride.app.imagery.StreetImage
@@ -67,6 +69,9 @@ fun RideScreen(vm: MainViewModel) {
     val rideFrames by vm.rideFrames.collectAsStateWithLifecycle()
     val ghost by vm.ghost.collectAsStateWithLifecycle()
     val world by vm.world.collectAsStateWithLifecycle()
+    val landscape by vm.landscape.collectAsStateWithLifecycle()
+    // Photos where the route has them, else the landscape; the rider can switch.
+    var chosen by rememberSaveable { mutableStateOf<Boolean?>(null) }
     val route = ride.route
     if (route == null) {
         LaunchedEffect(Unit) { vm.closeRideView() }
@@ -104,13 +109,24 @@ fun RideScreen(vm: MainViewModel) {
     }
     val photoAlpha by animateFloatAsState(if (photo != null) 1f else 0f, tween(PHOTO_FADE_MS), label = "photo-over-map")
 
+    val hasPhotos = frames != null && frames.frames.isNotEmpty()
+    val showLandscape = chosen ?: !hasPhotos
+    if (showLandscape) LaunchedEffect(route) { vm.loadLandscape() }
+
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        if (mapNeeded) {
+        val scene = landscape.scene
+        if (showLandscape && scene != null) {
+            LandscapeView(vm, scene, Modifier.fillMaxSize())
+        } else if (showLandscape) {
+            val path = remember(route) { route.pathPoints() }
+            val here = route.at(progress)
+            RouteMap(path = path, position = here.lat to here.lon, modifier = Modifier.fillMaxSize(), interactive = false)
+        } else if (mapNeeded) {
             val path = remember(route) { route.pathPoints() }
             val here = route.at(progress)
             RouteMap(path = path, position = here.lat to here.lon, modifier = Modifier.fillMaxSize(), interactive = false)
         }
-        shownPhoto?.let { (p0, heading) ->
+        if (!showLandscape) shownPhoto?.let { (p0, heading) ->
             val f = frames
             StreetPhoto(
                 vm.photoLoader,
@@ -154,9 +170,12 @@ fun RideScreen(vm: MainViewModel) {
                 }
             }
 
-            // Top right: leave.
-            TextButton(onClick = vm::closeRideView, modifier = Modifier.align(Alignment.TopEnd)) {
-                Text("✕ Close", color = Color.White)
+            // Top right: photos or landscape, and leave.
+            Row(modifier = Modifier.align(Alignment.TopEnd)) {
+                TextButton(onClick = { chosen = !showLandscape }) {
+                    Text(if (showLandscape) "Photos" else "Landscape", color = Color.White)
+                }
+                TextButton(onClick = vm::closeRideView) { Text("✕ Close", color = Color.White) }
             }
 
             // Bottom: the other figures, progress and the profile.
@@ -197,15 +216,22 @@ fun RideScreen(vm: MainViewModel) {
                 ElevationProfile(route, dragM?.toDouble() ?: progress, Modifier.fillMaxWidth().height(44.dp), ghostM = ghost?.distanceM)
                 if (ride.finished) ride.finishNote?.let { Text(it, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary) }
                 val note = when {
+                    showLandscape && landscape.loading -> landscape.step ?: "Loading the terrain…"
+                    showLandscape && landscape.error != null -> landscape.error
                     status is BikeConnection.Status.Reconnecting -> "The console is asleep; pedal to wake it."
                     status !is BikeConnection.Status.Connected -> "The bike is not connected, so the ride does not move."
+                    showLandscape -> null
                     photo == null && frames != null && frames.frames.isNotEmpty() -> "No street photos on this stretch."
                     frames == null || frames.frames.isEmpty() -> "No street photos for this route; showing the map."
                     else -> null
                 }
                 note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
-                photo?.let {
-                    Text(photoCredit(it), style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.7f), maxLines = 1)
+                if (showLandscape) {
+                    Text(TerrainTiles.SHORT_CREDIT, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.7f), maxLines = 1)
+                } else {
+                    photo?.let {
+                        Text(photoCredit(it), style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.7f), maxLines = 1)
+                    }
                 }
             }
         }

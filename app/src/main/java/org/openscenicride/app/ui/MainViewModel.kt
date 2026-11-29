@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package org.openscenicride.app.ui
 
+import kotlin.math.cos
+import kotlinx.coroutines.coroutineScope
+import android.graphics.BitmapFactory
+import android.graphics.Bitmap
 import android.app.Application
 import android.content.Context
 import android.net.Uri
@@ -44,6 +48,11 @@ import org.openscenicride.app.ride.RideService
 import org.openscenicride.app.ride.Run
 import org.openscenicride.app.ride.RunRecorder
 import org.openscenicride.app.sim.World
+import org.openscenicride.app.route.Climb
+import org.openscenicride.app.scene.Heightmap
+import org.openscenicride.app.scene.Landscape
+import org.openscenicride.app.scene.Palette
+import org.openscenicride.app.scene.TerrainTiles
 import org.openscenicride.app.log.AppLog
 import org.openscenicride.app.route.GeoPoint
 import org.openscenicride.app.route.GpxWriter
@@ -139,6 +148,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // A run is timed in one world: start it again if nothing was ridden yet, else it stops counting.
         if (route != null && _ride.value.progressM == 0.0) armRun(route, routeKey) else recorder?.invalidate()
         applyGrade()
+        recolourLandscape()
     }
 
     /** Starts timing a run from the route's start, with the best earlier run as the ghost. */
@@ -1226,6 +1236,152 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         routeImages = emptyList()
         _photos.value = PhotoState()
         _rideFrames.value = null
+        landscapeJob?.cancel()
+        _landscape.value = LandscapeState()
+    }
+
+    // ---------------------------------------------------------------------------- landscape
+
+    /** The 3D landscape of the current route: loading progress, the scene, or why not. */
+    data class LandscapeState(
+        val key: String? = null,
+        val loading: Boolean = false,
+        val step: String? = null,
+        val scene: Landscape? = null,
+        val error: String? = null,
+    )
+
+    private val _landscape = MutableStateFlow(LandscapeState())
+    val landscape: StateFlow<LandscapeState> = _landscape.asStateFlow()
+    private var landscapeJob: Job? = null
+    private var terrain: Pair<String, Heightmap>? = null
+
+    /**
+     * Prepares the landscape of the current route: terrain from the open Terrain Tiles around
+     * the route (3 km margin), kept with the ride so it also works offline, made into a scene
+     * in the colours of the current world.
+     */
+    fun loadLandscape() {
+        val route = _ride.value.route ?: return
+        val key = routeKey ?: return
+        val now = _landscape.value
+        if (now.key == key && (now.loading || now.scene != null)) return
+        landscapeJob?.cancel()
+        _landscape.value = LandscapeState(key, loading = true, step = "Loading the terrain…")
+        landscapeJob = viewModelScope.launch {
+            try {
+                val map = terrain?.takeIf { it.first == key }?.second ?: withContext(Dispatchers.IO) { terrainFor(route, key) }
+                terrain = key to map
+                val scene = withContext(Dispatchers.Default) { Landscape(map, route, Palette.of(_world.value)) }
+                if (routeKey == key) _landscape.value = LandscapeState(key, scene = scene)
+                AppLog.d(TAG, "Landscape: ${map.cols} × ${map.rows} terrain points, ${scene.count} triangles, ${scene.treeCount} trees")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.e(TAG, "Could not load the landscape", e)
+                if (routeKey == key) _landscape.value = LandscapeState(key, error = "Could not load the terrain: ${e.message}")
+            }
+        }
+    }
+
+    /** The scene again in the colours of another world (the terrain is kept). */
+    private fun recolourLandscape() {
+        val scene = _landscape.value.scene ?: return
+        val key = _landscape.value.key
+        viewModelScope.launch {
+            val again = withContext(Dispatchers.Default) { Landscape(scene.map, scene.route, Palette.of(_world.value)) }
+            if (_landscape.value.key == key) _landscape.value = LandscapeState(key, scene = again)
+        }
+    }
+
+    private suspend fun terrainFor(route: Route, key: String): Heightmap {
+        val file = rideLibrary.terrainFile(key) ?: File(getApplication<Application>().filesDir, "terrain/$key.bin")
+        if (file.isFile) {
+            runCatching { file.inputStream().use { Heightmap.read(it) } }.getOrNull()?.let { return it }
+        }
+        val path = route.pathPoints(800)
+        val midLat = path.map { it.first }.average()
+        val dLat = TERRAIN_MARGIN_M / 111_195.0
+        val dLon = TERRAIN_MARGIN_M / (111_195.0 * cos(Math.toRadians(midLat)))
+        val west = path.minOf { it.second } - dLon; val east = path.maxOf { it.second } + dLon
+        val south = path.minOf { it.first } - dLat; val north = path.maxOf { it.first } + dLat
+        val z = Heightmap.zoomFor(west, south, east, north)
+        val tiles = Heightmap.tilesFor(west, south, east, north, z)
+        AppLog.d(TAG, "Terrain: ${tiles.size} tiles at zoom $z")
+        val done = AtomicInteger()
+        val heights = ConcurrentHashMap<Pair<Int, Int>, FloatArray>()
+        coroutineScope {
+            val permits = Semaphore(PHOTO_PARALLEL_REQUESTS)
+            tiles.map { (x, y) ->
+                async {
+                    permits.withPermit {
+                        val bytes = Http.getBytes(TerrainTiles.url(z, x, y), USER_AGENT)
+                        // Not premultiplied, so the encoded heights stay exact.
+                        val options = BitmapFactory.Options().apply { inPremultiplied = false; inPreferredConfig = Bitmap.Config.ARGB_8888 }
+                        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: error("a terrain tile could not be read")
+                        val px = IntArray(Heightmap.TILE_SIZE * Heightmap.TILE_SIZE)
+                        bmp.getPixels(px, 0, Heightmap.TILE_SIZE, 0, 0, Heightmap.TILE_SIZE, Heightmap.TILE_SIZE)
+                        bmp.recycle()
+                        heights[x to y] = FloatArray(px.size) { Heightmap.terrarium(px[it]) }
+                        _landscape.update { it.copy(step = "Loading the terrain… ${done.incrementAndGet()} of ${tiles.size}") }
+                    }
+                }
+            }.awaitAll()
+        }
+        val widthM = (east - west) * 111_195.0 * cos(Math.toRadians(midLat))
+        val heightM = (north - south) * 111_195.0
+        val cols = (widthM / TERRAIN_SPACING_M).toInt().coerceIn(40, TERRAIN_MAX_CELLS)
+        val rows = (heightM / TERRAIN_SPACING_M).toInt().coerceIn(40, TERRAIN_MAX_CELLS)
+        val map = Heightmap.fromTiles(z, heights, west, south, east, north, cols, rows)
+        val lo = map.heights.min(); val hi = map.heights.max()
+        AppLog.d(TAG, "Terrain: heights ${lo.roundToInt()} to ${hi.roundToInt()} m")
+        if (lo < -500 || hi > 9000) error("the terrain data looks wrong (${lo.roundToInt()} to ${hi.roundToInt()} m)")
+        file.parentFile?.mkdirs()
+        file.outputStream().use { map.write(it) }
+        return map
+    }
+
+    // ------------------------------------------------------------------------------- climbs
+
+    /**
+     * Rides a famous climb: its road from BRouter (with elevations), kept in the library like
+     * any ride; the ride view then shows it as a landscape.
+     */
+    fun rideClimb(climb: Climb) {
+        if (_rides.value.building != null) return
+        _rides.update { it.copy(building = climb.name, step = "Asking BRouter for the road up ${climb.name}…", error = null) }
+        viewModelScope.launch {
+            try {
+                val gpxText = withContext(Dispatchers.IO) { Http.get(climb.brouterUrl(), USER_AGENT, "application/gpx+xml") }
+                val raw = Route.fromGpx(gpxText.toByteArray(), climb.name)
+                val name = "${climb.name} from ${climb.from}"
+                val gpx = GpxWriter.write(
+                    name,
+                    "${climb.name} (${climb.country}) from ${climb.from}. Route: BRouter, © OpenStreetMap contributors (ODbL).",
+                    raw.slice(0.0, raw.lengthM),
+                ).toByteArray()
+                val km = raw.lengthM / 1000
+                AppLog.d(TAG, "Climb ${climb.name}: ${km.fmt(1)} km, +${raw.totalAscentM.roundToInt()} m (classic ${climb.classicKm} km, +${climb.classicGainM} m)")
+                installRoute(gpx, name, photos = null, details = { r ->
+                    RideLibrary.Details(name, RideLibrary.SOURCE_CLIMB, r.lengthM, r.totalAscentM, place = climb.from)
+                })
+                if (kotlin.math.abs(km - climb.classicKm) > climb.classicKm * 0.25) {
+                    _ride.update {
+                        it.copy(
+                            error = "BRouter's road is ${km.fmt(1)} km long, the classic climb ${climb.classicKm} km: " +
+                                "it may take another road.",
+                        )
+                    }
+                }
+                _rides.update { it.copy(building = null, step = null) }
+                _rideReady.update { it + 1 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.e(TAG, "Could not get the climb ${climb.name}", e)
+                _rides.update { it.copy(building = null, step = null, error = "Could not get the road for ${climb.name}: ${e.message}") }
+            }
+        }
     }
 
     // ---------------------------------------------------------------------------- ride view
@@ -1470,6 +1626,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private const val KEY_WORLD = "world"
         private const val WIND_UPDATE_MS = 3000L
         private const val MOVING_SPEED_MS = 0.3
+        private const val TERRAIN_MARGIN_M = 3000.0
+        private const val TERRAIN_SPACING_M = 70.0
+        private const val TERRAIN_MAX_CELLS = 220
         private const val MAX_GPX_BYTES = 30_000_000
         private const val GRADE_CHANGE_THRESHOLD = 0.1
         private const val PROGRESS_SAVE_INTERVAL_MS = 10_000L

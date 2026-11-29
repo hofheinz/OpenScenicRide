@@ -498,6 +498,41 @@ the way, from one camera, in one light. It complements planned routes; it does n
   gravity plus the grade whose climbing force equals the extra wind drag; recomputed every 3 s
   in a storm. Chosen in the route panel ("World"), remembered.
 
+## 5l. Landscapes and famous climbs (build 18)
+
+- The ride view switches between "Photos" and "Landscape" (top right; default: photos when the
+  route has photo frames, else the landscape; while it loads, the map shows).
+- Terrain: the open Terrain Tiles (Mapzen, AWS Registry of Open Data; no account or key):
+  `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png`, height =
+  R·256 + G + B/256 − 32768 (decoded unpremultiplied). The route's box plus 3 km, at the most
+  detailed zoom ≤ 12 with ≤ 16 tiles, sampled every ~70 m (at most 220 × 220 points) into a
+  `scene/Heightmap` and kept as `terrain.bin` in the ride's library folder (offline), else in
+  `files/terrain/`. Attribution required (tilezen/joerd docs/attribution.md): short credit in
+  the view, full text in the Climbs list and the README.
+- Scene (`scene/Landscape.kt`, plain Kotlin): flat-shaded triangles per grid cell, coloured by
+  height band (valley / meadow from 900 m / alpine from 1900 m / snow from 2700 m), rock where
+  steep, lit from the south-west, ±4 % variation; the road as a 12 m ribbon 2.5 m above the
+  ground; low-poly conifers below the tree line (Earth, Storm). Palettes per world (`Palette`):
+  Moon grey under a black sky, Mars rust under a butterscotch sky, Storm dark with haze at
+  3.2 km.
+- Renderer (`scene/Renderer.kt`, plain Kotlin, unit-tested): chase camera 85 m behind and 38 m
+  above the rider (never inside a hill), looking 160 m ahead; perspective projection,
+  near-plane clipping, frustum and back-face culling, haze with distance; ground drawn farthest
+  first, then road, trees and riders (you, and the ghost in pale white) as a second layer, each
+  hidden if the terrain blocks the line of sight (10 samples). Output: screen triangles with
+  colours. `ui/LandscapeView.kt` draws them ~20 times a second with `Canvas.drawVertices` into a
+  software bitmap at 50–70 % resolution (off the main thread; triple-buffered). Heading eased
+  over ±60 m of road so hairpins swing the camera smoothly.
+- Checked in the sandbox by rendering the same pipeline with java.awt on a synthetic massif
+  (harness not in the repository): 1–20 ms per frame on the sandbox's JVM. Not yet seen on a
+  device.
+- Climbs (`route/Climbs.kt`): Alpe d'Huez, Mont Ventoux (Bédoin), Tourmalet (Luz), Galibier
+  (Valloire), Stelvio (Prato), Gotthard (Airolo), Klausen (Linthal). Start and summit
+  coordinates are approximate, from memory (unverified); BRouter (`fastbike` profile,
+  `https://brouter.de/brouter?lonlats=…&profile=fastbike&alternativeidx=0&format=gpx`) finds the
+  road; if its length differs from the classic figure by more than 25 %, the route panel says
+  so. Rides → Climbs → "Ride this climb" keeps it in the library (source "climb").
+
 ## 6. Code map
 
 ```
@@ -532,6 +567,12 @@ app/src/main/java/org/openscenicride/app/
   ride/RideService.kt          Foreground service and wake lock for riding in the background
   ride/Runs.kt                 Runs, run recorder, time formatting (unit-tested)
   sim/World.kt                 Earth, Moon, Mars, Storm: physics and effective grade (tested)
+  scene/Heightmap.kt           Terrain grid, terrain-tile decoding and tile maths (tested)
+  scene/Landscape.kt           Triangles, colours, light, road and trees; palettes per world
+  scene/Renderer.kt            Camera, projection, clipping, culling, haze, sorting (tested)
+  scene/TerrainTiles.kt        Terrain tile address and required attribution
+  route/Climbs.kt              Famous climbs and their BRouter requests
+  ui/LandscapeView.kt          Draws the rendered scene ~20 times a second
   route/GpxWriter.kt           Writes the GPX of a photo ride
   util/Json.kt, util/Http.kt   Small JSON reader/writer (unit-tested); HTTPS GET
   log/                         AppLog (in-app log), LogExport (share file / copy)
@@ -621,7 +662,18 @@ use. Before distributing the app publicly, create a private key, store it as a G
 secret, and change `app/build.gradle.kts` to read it from there. Changing the key means
 uninstalling the old app once.
 
-## 10. Test checklist (v0.3, build 17: ghosts, bests, worlds)
+## 10. Test checklist (v0.3, build 18: landscapes and climbs)
+
+1. Rides → Climbs → "Ride this climb" (e.g. Alpe d'Huez): the route appears on the Bike tab
+   with its length and climbing; a note if BRouter's road differs a lot.
+2. "Start ride view": "Loading the terrain… n of m", then the polygon landscape follows you up
+   the hairpins; "Photos"/"Landscape" switches (top right).
+3. Worlds in the landscape: Moon (grey, black sky), Mars (rust), Storm (dark, hazy).
+4. Ghost: ride a climb twice; the pale marker races you in the landscape.
+5. Smoothness on the phone and the older tablet; send a log (frame sizes and terrain heights
+   are logged).
+
+## 10a. Checklist build 17 (ghosts, bests, worlds)
 
 1. Ride a short route from its start to the finish: a note gives the time; the library card
    shows "Best … · 1 ride".

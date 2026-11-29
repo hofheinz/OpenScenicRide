@@ -41,13 +41,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.openscenicride.app.imagery.PhotoSources
+import org.openscenicride.app.route.Climb
+import org.openscenicride.app.scene.TerrainTiles
 import org.openscenicride.app.imagery.Sequences
 import org.openscenicride.app.library.RideLibrary
 import java.text.DateFormat
 import java.util.Date
 import kotlin.math.roundToInt
 
-private enum class RidesView(val title: String) { FIND("Find"), FAVORITES("Favourites"), HISTORY("History") }
+private enum class RidesView(val title: String) { FIND("Find"), CLIMBS("Climbs"), FAVORITES("Favourites"), HISTORY("History") }
 
 /**
  * "Photo rides": find stretches photographed for Panoramax or KartaView near a place and ride
@@ -88,7 +90,7 @@ fun RidesScreen(vm: MainViewModel) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 RidesView.entries.forEach { v ->
                     val count = when (v) {
-                        RidesView.FIND -> null
+                        RidesView.FIND, RidesView.CLIMBS -> null
                         RidesView.FAVORITES -> library.count { it.favorite }
                         RidesView.HISTORY -> library.size
                     }
@@ -102,6 +104,7 @@ fun RidesScreen(vm: MainViewModel) {
             }
             when (view) {
                 RidesView.FIND -> FindRides(vm, rides, library)
+                RidesView.CLIMBS -> ClimbList(vm, rides)
                 RidesView.FAVORITES -> RideList(vm, library.filter { it.favorite }, rides, favoritesView = true)
                 RidesView.HISTORY -> RideList(vm, library, rides, favoritesView = false)
             }
@@ -463,6 +466,38 @@ private fun RideCard(
             }
         }
     }
+}
+
+/** Famous climbs, ridden as a 3D landscape. */
+@Composable
+private fun ClimbList(vm: MainViewModel, rides: MainViewModel.PhotoRidesState) {
+    val colors = MaterialTheme.colorScheme
+    Text(
+        "Famous climbs, ridden as a landscape: the road from OpenStreetMap (via BRouter), the mountains from open " +
+            "elevation data. Try them on the Moon or in a storm too (World, in the route panel).",
+        style = MaterialTheme.typography.bodyMedium,
+    )
+    rides.step?.takeIf { rides.building != null }?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    rides.error?.let { Notice(it, isError = true) }
+    for (climb in Climb.ALL) {
+        Panel {
+            Text(climb.name, style = MaterialTheme.typography.titleMedium)
+            Text(
+                "From ${climb.from}, ${climb.country} · ${climb.classicKm} km · +${climb.classicGainM} m · " +
+                    String.format("%.1f %%", climb.averagePercent),
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.onSurfaceVariant,
+            )
+            Button(onClick = { vm.rideClimb(climb) }, enabled = rides.building == null) {
+                Text(if (rides.building == climb.name) "Getting the road…" else "Ride this climb")
+            }
+        }
+    }
+    Text(
+        "Roads © OpenStreetMap contributors (ODbL), routed by BRouter. " + TerrainTiles.ATTRIBUTION,
+        style = MaterialTheme.typography.bodySmall,
+        color = colors.onSurfaceVariant,
+    )
 }
 
 /** A large star: filled for favourites. Big enough to hit on a bike. */
