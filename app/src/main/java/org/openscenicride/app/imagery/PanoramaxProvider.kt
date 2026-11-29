@@ -29,6 +29,19 @@ class PanoramaxProvider(
         return parseSearch(Http.get("$baseUrl/search?bbox=$bbox&limit=$limit", userAgent, ACCEPT))
     }
 
+    /** What the catalogue says about a sequence; any field may be missing. */
+    data class SequenceInfo(val lengthKm: Double?, val photoCount: Int?, val keys: Set<String>)
+
+    /**
+     * A sequence's metadata (`/collections/<id>`, a STAC collection, as the web viewer fetches it).
+     * Panoramax servers add `geovisio:length_km` and `stats:items.count`; whether the federated
+     * catalogue keeps them is unverified, hence all optional, and [SequenceInfo.keys] for the log.
+     */
+    fun sequenceInfo(sequenceId: String): SequenceInfo {
+        val id = URLEncoder.encode(sequenceId, "UTF-8")
+        return parseSequenceInfo(Http.get("$baseUrl/collections/$id", userAgent, ACCEPT))
+    }
+
     /** The photos of one sequence (a single drive or walk), at most [limit], in no promised order. */
     fun sequence(sequenceId: String, limit: Int): List<StreetImage> {
         val id = URLEncoder.encode(sequenceId, "UTF-8")
@@ -39,6 +52,15 @@ class PanoramaxProvider(
         const val NAME = "Panoramax"
         const val DEFAULT_BASE_URL = "https://api.panoramax.xyz/api"
         private const val ACCEPT = "application/geo+json, application/json"
+
+        fun parseSequenceInfo(text: String): SequenceInfo {
+            @Suppress("UNCHECKED_CAST")
+            val root = Json.parse(text) as? Map<String, Any?> ?: throw Json.JsonException("not a JSON object")
+            val props = root.obj("properties") ?: emptyMap()
+            val lengthKm = root.num("geovisio:length_km") ?: props.num("geovisio:length_km")
+            val count = (root.obj("stats:items") ?: props.obj("stats:items"))?.num("count")
+            return SequenceInfo(lengthKm?.takeIf { it > 0 }, count?.toInt(), root.keys)
+        }
 
         /** Turns a /search response into photos; features it cannot use are skipped. */
         fun parseSearch(text: String): List<StreetImage> {

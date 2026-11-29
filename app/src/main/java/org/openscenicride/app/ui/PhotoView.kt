@@ -40,13 +40,13 @@ const val PANORAMA_FOV_DEG = 100.0
  */
 @Composable
 fun StreetPhoto(loader: PhotoLoader, photo: StreetImage, headingDeg: Double, modifier: Modifier = Modifier) {
-    var shown by remember { mutableStateOf<Pair<StreetImage, ImageBitmap>?>(null) }
+    var shown by remember { mutableStateOf<Shown?>(null) }
     var failed by remember { mutableStateOf(false) }
     LaunchedEffect(photo.id) {
         val url = photo.sdUrl ?: photo.thumbUrl
         val bitmap = url?.let { loader.load(it) }
         if (bitmap != null) {
-            shown = photo to bitmap.asImageBitmap()
+            shown = Shown(photo, bitmap.asImageBitmap(), headingDeg)
             failed = false
         } else {
             failed = true
@@ -55,7 +55,8 @@ fun StreetPhoto(loader: PhotoLoader, photo: StreetImage, headingDeg: Double, mod
     Box(modifier.clip(RoundedCornerShape(16.dp)).background(Color.Black)) {
         Crossfade(targetState = shown, animationSpec = tween(450), label = "street-photo") { current ->
             if (current != null) {
-                Canvas(Modifier.fillMaxSize()) { drawStreetPhoto(current.second, current.first, headingDeg) }
+                // Each photo keeps the direction it was loaded for, also while it fades out.
+                Canvas(Modifier.fillMaxSize()) { drawStreetPhoto(current.image, current.photo, current.headingDeg) }
             }
         }
         if (shown == null || failed) {
@@ -69,6 +70,8 @@ fun StreetPhoto(loader: PhotoLoader, photo: StreetImage, headingDeg: Double, mod
 }
 
 
+
+private class Shown(val photo: StreetImage, val image: ImageBitmap, val headingDeg: Double)
 
 private fun DrawScope.drawStreetPhoto(image: ImageBitmap, photo: StreetImage, headingDeg: Double) {
     val dstW = size.width.roundToInt()

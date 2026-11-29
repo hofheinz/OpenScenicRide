@@ -33,6 +33,9 @@ class PhotoLoader(context: Context, private val userAgent: String) {
     private val failuresLogged = AtomicInteger()
     private val writesSinceTrim = AtomicInteger()
 
+    /** At most a few downloads at once, so a burst of requests cannot starve the one on screen. */
+    private val downloads = java.util.concurrent.Semaphore(MAX_PARALLEL_DOWNLOADS)
+
     private val memory = object : LruCache<String, Bitmap>(MEMORY_BYTES) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
     }
@@ -60,7 +63,13 @@ class PhotoLoader(context: Context, private val userAgent: String) {
                 file.setLastModified(System.currentTimeMillis())
                 file.readBytes()
             } else {
-                Http.getBytes(url, userAgent).also { data ->
+                downloads.acquire()
+                val fetched = try {
+                    Http.getBytes(url, userAgent)
+                } finally {
+                    downloads.release()
+                }
+                fetched.also { data ->
                     file.writeBytes(data)
                     if (writesSinceTrim.incrementAndGet() >= TRIM_EVERY_WRITES) {
                         writesSinceTrim.set(0)
@@ -107,5 +116,6 @@ class PhotoLoader(context: Context, private val userAgent: String) {
         private const val DISK_TARGET_BYTES = DISK_MAX_BYTES * 3 / 4
         private const val TRIM_EVERY_WRITES = 25
         private const val MAX_FAILURES_LOGGED = 5
+        private const val MAX_PARALLEL_DOWNLOADS = 4
     }
 }

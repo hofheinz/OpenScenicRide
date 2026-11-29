@@ -3,6 +3,7 @@ package org.openscenicride.app
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -35,11 +36,19 @@ class MainActivity : ComponentActivity() {
         openRouteFrom(intent)
     }
 
+    private fun sharedStream(intent: Intent): Uri? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        }
+
     /** A GPX file opened in a file manager ("View") or shared from another app ("Send"). */
     private fun openRouteFrom(intent: Intent) {
         val uri: Uri = when (intent.action) {
             Intent.ACTION_VIEW -> intent.data
-            Intent.ACTION_SEND -> intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            Intent.ACTION_SEND -> sharedStream(intent)
             else -> null
         } ?: return
         AppLog.d("App", "Route handed over by another app (${intent.action}, ${intent.type})")

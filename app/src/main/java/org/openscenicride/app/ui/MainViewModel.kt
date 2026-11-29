@@ -130,7 +130,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val error: String? = null,
         /** The sequence being previewed (slideshow and map), if any. */
         val preview: PreviewState? = null,
+        /** Better lengths than the search's estimate, as they become known, by sequence id. */
+        val details: Map<String, SequenceDetail> = emptyMap(),
     )
+
+    /**
+     * What is known about a sequence's length beyond the search sample: the catalogue's own
+     * figures, and the length of the stretch that would actually be ridden once it was loaded.
+     */
+    data class SequenceDetail(val lengthKm: Double? = null, val photoCount: Int? = null, val rideLengthM: Double? = null)
 
     /** A sequence loaded for a look before riding it. */
     data class PreviewState(
@@ -446,7 +454,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     return@launch
                 }
                 val summaries = withContext(Dispatchers.Default) {
-                    Sequences.summarise(found.values, place.lat, place.lon).filter { it.lengthSeenM >= MIN_SEQUENCE_SEEN_M }
+                    Sequences.summarise(found.values, place.lat, place.lon).filter { it.estimatedLengthM >= MIN_SEQUENCE_SEEN_M }
                 }
                 AppLog.d(
                     TAG,
@@ -456,18 +464,64 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 for (sq in summaries.take(10)) {
                     AppLog.d(
                         TAG,
-                        "  ${sq.id}: ≥${(sq.lengthSeenM / 1000).fmt(1)} km seen, ${sq.photosSeen} photos, " +
+                        "  ${sq.id}: ~${(sq.estimatedLengthM / 1000).fmt(1)} km estimated (≥${(sq.lengthSeenM / 1000).fmt(1)} km seen), " +
+                            "${sq.photosSeen} photos, " +
                             "${(sq.panoramaShare * 100).roundToInt()} % 360°, ${sq.firstDate}, ${sq.host}, " +
                             "${(sq.distanceFromCentreM / 1000).fmt(1)} km from the centre",
                     )
                 }
-                _rides.value = PhotoRidesState(place = place, sequences = summaries.take(MAX_SEQUENCES_LISTED), searched = true)
+                val listed = summaries.take(MAX_SEQUENCES_LISTED)
+                val known = _rides.value.details
+                _rides.value = PhotoRidesState(place = place, sequences = listed, searched = true, details = known)
+                fetchSequenceDetails(listed)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 AppLog.e(TAG, "Photo ride search failed", e)
                 _rides.value = PhotoRidesState(searched = true, error = e.message ?: "The search failed")
             }
+        }
+    }
+
+    /**
+     * Asks the catalogue for each listed sequence's metadata, a few at a time, so the list can
+     * show real lengths instead of estimates. Best effort: failures only leave the estimate.
+     */
+    private fun fetchSequenceDetails(listed: List<Sequences.Summary>) {
+        viewModelScope.launch {
+            val provider = PanoramaxProvider(userAgent = USER_AGENT)
+            val permits = Semaphore(PHOTO_PARALLEL_REQUESTS)
+            val keysLogged = AtomicInteger()
+            val found = AtomicInteger()
+            withContext(Dispatchers.IO) {
+                listed.map { summary ->
+                    async {
+                        permits.withPermit {
+                            try {
+                                val info = provider.sequenceInfo(summary.id)
+                                if (keysLogged.getAndIncrement() == 0) {
+                                    AppLog.d(TAG, "Sequence metadata fields: ${info.keys.sorted().joinToString(", ")}")
+                                }
+                                if (info.lengthKm != null || info.photoCount != null) {
+                                    found.incrementAndGet()
+                                    _rides.update { state ->
+                                        val old = state.details[summary.id] ?: SequenceDetail()
+                                        val new = old.copy(lengthKm = info.lengthKm, photoCount = info.photoCount)
+                                        state.copy(details = state.details + (summary.id to new))
+                                    }
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                if (keysLogged.getAndIncrement() == 0) {
+                                    AppLog.w(TAG, "Sequence metadata not available: ${e.message ?: e::class.java.simpleName}")
+                                }
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+            AppLog.d(TAG, "Sequence metadata: lengths or photo counts for ${found.get()} of ${listed.size} sequences")
         }
     }
 
@@ -585,6 +639,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 ", ${(Sequences.pathLength(ordered) / 1000).fmt(1)} km",
         )
         loadedSequence = summary.id to ordered
+        val rideLength = Sequences.pathLength(Sequences.longestRun(ordered))
+        _rides.update { state ->
+            val old = state.details[summary.id] ?: SequenceDetail()
+            state.copy(details = state.details + (summary.id to old.copy(rideLengthM = rideLength)))
+        }
         return ordered
     }
 

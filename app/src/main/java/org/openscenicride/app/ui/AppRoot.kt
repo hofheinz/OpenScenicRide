@@ -5,6 +5,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -44,10 +45,16 @@ import kotlinx.coroutines.delay
 import org.openscenicride.app.ble.BikeConnection
 import org.openscenicride.app.log.AppLog
 
-private val BLUETOOTH_PERMISSIONS = arrayOf(
-    Manifest.permission.BLUETOOTH_SCAN,
-    Manifest.permission.BLUETOOTH_CONNECT,
-)
+/** Android 12+ has Bluetooth permissions of its own; older versions want location for scanning. */
+private val BLUETOOTH_PERMISSIONS: Array<String> =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+    } else {
+        arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+    }
+
+/** True on Android 11 and older, where scanning needs the location permission and Location on. */
+internal val SCANNING_NEEDS_LOCATION: Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.S
 
 private enum class Screen(val title: String) { BIKE("Bike"), RIDES("Rides"), LOG("Log") }
 
@@ -152,16 +159,28 @@ private fun PermissionScreen(askedBefore: Boolean, onRequest: () -> Unit, onOpen
         modifier = Modifier.fillMaxSize().padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Text("Allow nearby devices", style = MaterialTheme.typography.headlineSmall)
         Text(
-            "OpenScenicRide needs the “Nearby devices” permission to find your exercise bike and " +
-                "talk to it over Bluetooth. It does not use your location.",
+            if (SCANNING_NEEDS_LOCATION) "Allow location for Bluetooth" else "Allow nearby devices",
+            style = MaterialTheme.typography.headlineSmall,
+        )
+        Text(
+            if (SCANNING_NEEDS_LOCATION) {
+                "On this Android version, finding Bluetooth devices requires the location permission. " +
+                    "OpenScenicRide only uses it to find your exercise bike; it does not use your location."
+            } else {
+                "OpenScenicRide needs the “Nearby devices” permission to find your exercise bike and " +
+                    "talk to it over Bluetooth. It does not use your location."
+            },
             style = MaterialTheme.typography.bodyLarge,
         )
         Button(onClick = onRequest) { Text("Allow Bluetooth access") }
         if (askedBefore) {
             Text(
-                "If Android no longer asks, allow “Nearby devices” in the app settings.",
+                if (SCANNING_NEEDS_LOCATION) {
+                    "If Android no longer asks, allow “Location” in the app settings."
+                } else {
+                    "If Android no longer asks, allow “Nearby devices” in the app settings."
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

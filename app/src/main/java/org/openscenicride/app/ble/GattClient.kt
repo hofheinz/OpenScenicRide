@@ -11,6 +11,7 @@ import android.bluetooth.BluetoothGattService
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.BluetoothStatusCodes
 import android.content.Context
+import android.os.Build
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -110,6 +111,25 @@ class GattClient(private val context: Context, val device: BluetoothDevice) {
         ) {
             _notifications.tryEmit(Notification(characteristic.uuid, value.copyOf()))
         }
+
+        // Android 12 and older only call these older variants, with the value stored in the
+        // characteristic. From Android 13 on, the variants above are called instead.
+
+        @Deprecated("Called on Android 12 and older")
+        override fun onCharacteristicRead(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) return
+            @Suppress("DEPRECATION")
+            val value = characteristic.value?.copyOf()
+            completePending(Kind.READ, characteristic.uuid, OpResult(status, value))
+        }
+
+        @Deprecated("Called on Android 12 and older")
+        override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) return
+            @Suppress("DEPRECATION")
+            val value = characteristic.value?.copyOf() ?: return
+            _notifications.tryEmit(Notification(characteristic.uuid, value))
+        }
     }
 
     suspend fun connect(timeoutMs: Long = 12_000): Boolean {
@@ -173,7 +193,11 @@ class GattClient(private val context: Context, val device: BluetoothDevice) {
             BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
         }
         val r = runOp(Kind.WRITE, characteristic.uuid) {
-            it.writeCharacteristic(characteristic, value, type) == BluetoothStatusCodes.SUCCESS
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                it.writeCharacteristic(characteristic, value, type) == BluetoothStatusCodes.SUCCESS
+            } else {
+                legacyWrite(it, characteristic, value, type)
+            }
         }
         return r != null && r.status == BluetoothGatt.GATT_SUCCESS
     }
@@ -200,7 +224,11 @@ class GattClient(private val context: Context, val device: BluetoothDevice) {
             BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
         }
         val r = runOp(Kind.DESCRIPTOR, characteristic.uuid) {
-            it.writeDescriptor(cccd, value) == BluetoothStatusCodes.SUCCESS
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                it.writeDescriptor(cccd, value) == BluetoothStatusCodes.SUCCESS
+            } else {
+                legacyWriteDescriptor(it, cccd, value)
+            }
         }
         val ok = r != null && r.status == BluetoothGatt.GATT_SUCCESS
         AppLog.d(TAG, "$kind for ${Uuids.describe(characteristic.uuid)}: ${if (ok) "on" else "FAILED"}")
@@ -232,6 +260,21 @@ class GattClient(private val context: Context, val device: BluetoothDevice) {
         pending = null
         if (result == null) AppLog.w(TAG, "GATT ${kind.name.lowercase()} on $uuid timed out")
         result
+    }
+
+    // Android 12 and older: the value travels in the characteristic or descriptor object.
+
+    @Suppress("DEPRECATION")
+    private fun legacyWrite(g: BluetoothGatt, ch: BluetoothGattCharacteristic, value: ByteArray, type: Int): Boolean {
+        ch.writeType = type
+        ch.value = value
+        return g.writeCharacteristic(ch)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun legacyWriteDescriptor(g: BluetoothGatt, d: BluetoothGattDescriptor, value: ByteArray): Boolean {
+        d.value = value
+        return g.writeDescriptor(d)
     }
 
     fun disconnect() {

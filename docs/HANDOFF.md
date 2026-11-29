@@ -13,10 +13,10 @@ Last updated: 29 November 2026. Milestone 1 tested on the bike (build 1). v0.2 t
 v0.3: a Panoramax photo-coverage check along the route (section 5b). On the Haiger–Herborn
 route it found photos facing forward along only 17 % (nearly all between km 8 and 10, around
 Dillenburg), so v0.3 build 5 added *photo rides*: find Panoramax sequences near a place and
-ride along one (section 5c). Tested: two ~11 km 360° sequences found near Haiger; building a
-ride often failed with HTTP 429 from Open-Meteo (too many elevation points). Build 6 fixes that
-and adds a preview (slideshow and map) before riding, maps (section 5d), and an empty place
-field. Its first test is pending.
+ride along one (section 5c). Build 6 fixed elevation errors (HTTP 429) and added a preview
+(slideshow and map) and maps (section 5d); tested: works well. Build 7 fixes the preview slider,
+gives the ride list real lengths (they were lower bounds off by up to 50×), and makes the app
+run on Android 8+ and on tablets in landscape (section 5e). Its first test is pending.
 
 ## 1. Goal
 
@@ -52,7 +52,8 @@ the owner's bike but is a bridge and clunky to set up, which is why this app exi
   (hand grips), in status byte 18.
 - **Official app:** Domyos E-Connected (shows up as "Domyos E-connected FR Mobile (Android)").
 - **QZ works with this bike**, so QZ's protocol code is the reference implementation.
-- **Phone:** Samsung Galaxy S24+, latest Android available for it.
+- **Devices:** Samsung Galaxy S24+ (latest Android), and an Android tablet used in landscape,
+  on a somewhat older Android version. The app must run well on other devices too.
 - **Imagery:** Panoramax. The owner prefers not to create a Mapillary developer account, so
   Mapillary (which needs a client token) is out for now; the provider interface keeps the door
   open. Image quality and smooth integration matter more than coverage. Imagery sources must be
@@ -75,7 +76,7 @@ the owner's bike but is a bridge and clunky to set up, which is why this app exi
 | Topic | Decision | Why |
 |---|---|---|
 | Language/UI | Kotlin, Jetpack Compose, Material 3 | Modern, one codebase |
-| Android versions | minSdk 33 (Android 13), compile/target 35 | Only the modern BLE APIs, less code |
+| Android versions | minSdk 26 (Android 8), compile/target 35 | Was 33; lowered for the owner's tablet and other devices (section 5e). 26 is the floor for `java.time` without desugaring |
 | Toolchain | Gradle 8.11.1, AGP 8.7.3, Kotlin 2.1.0, Compose BOM 2024.12.01, coroutines 1.9.0 | Conservative, well-known versions; upgrade later in one go |
 | Google | No Play Services, no Google APIs | Owner's requirement |
 | Threading | All bike logic on one background thread (`bike-connection`); `GattClient` runs GATT operations one at a time | Android allows one GATT operation at a time; avoids races |
@@ -246,7 +247,18 @@ the way, from one camera, in one light. It complements planned routes; it does n
   sequence's photos become the route's cached photo list, so coverage is near 100 %.
 - Preview: "Preview" on a sequence loads it (the same load is reused by "Ride this") and shows
   a slideshow, a photo every ~30 m along the stretch to be ridden, with play/pause, a slider,
-  the photo credit, and a map with the stretch and the current photo.
+  the photo credit, and a map with the stretch and the current photo. While the slider is
+  dragged, only the position text and the map dot follow the finger; the photo follows once the
+  finger rests for 300 ms or lets go. (Build 6 loaded a photo for every position passed while
+  dragging and showed whichever finished, which looked unrelated to the position.)
+- Lengths in the list (build 7): the search sample is sparse (40 photos per 1.5 km cell), so
+  build 5–6's "length seen" (only gaps ≤ 300 m counted) was often 50× too short. Now the list
+  shows, best first: the length of the stretch a ride would follow (known once the sequence
+  was previewed or ridden), the catalogue's length (`geovisio:length_km` from
+  `/api/collections/<id>`, fetched in the background; whether the federated catalogue has this
+  field is *unverified*, the log lists the fields it returns), else an estimate joining the
+  sampled photos in order across gaps up to 2 km ("about …"). The list is sorted and filtered
+  by that estimate.
 - Credits shown on the Rides tab: Panoramax contributors (mostly CC BY-SA 4.0), GeoNames via
   Open-Meteo, Copernicus DEM via Open-Meteo. The photo player must show the photo credit too.
 - Unverified until the first test: whether search answers carry `geovisio:rank_in_collection`,
@@ -255,9 +267,10 @@ the way, from one camera, in one light. It complements planned routes; it does n
 
 ## 5d. Showing photos and maps
 
-- `imagery/PhotoLoader.kt`: downloads photos (`sd` size; 2048 px wide for 360°), keeps decoded
-  bitmaps (RGB_565, 64 MB LRU) in memory and the files on disk (`cache/photos`, trimmed to
-  ~300 MB), and merges duplicate requests. Logs the first 5 failures.
+- `imagery/PhotoLoader.kt`: downloads photos (`sd` size; 2048 px wide for 360°), at most 4 at a
+  time, keeps decoded bitmaps (RGB_565, 64 MB LRU) in memory and the files on disk
+  (`cache/photos`, trimmed to ~300 MB), and merges duplicate requests. Logs the first 5
+  failures.
 - `imagery/PanoramaCrop.kt` (unit-tested): a 360° photo is equirectangular, its centre looking
   along `view:azimuth`; the app cuts a 100°-wide window centred on the direction of travel,
   slightly below the horizon, wrapping around the image edge when needed. Flat photos are
@@ -269,6 +282,26 @@ the way, from one camera, in one light. It complements planned routes; it does n
 - `ui/RouteMap.kt`: MapLibre `MapView` in Compose, lifecycle forwarded and destroyed on dispose;
   a route line and a position dot from GeoJSON strings; camera fitted to the route. Used in the
   preview (interactive) and in the route panel (still, so it does not steal scrolling).
+
+## 5e. Android versions and screens (build 7)
+
+- **Android 8 to 16:** minSdk 26. Below Android 13, `GattClient` uses the older GATT calls (the
+  value travels in the characteristic or descriptor object; the older callbacks are overridden
+  too and ignored on 13+), and `MainActivity` the older `getParcelableExtra`. Below Android 12,
+  the manifest declares BLUETOOTH and BLUETOOTH_ADMIN (maxSdkVersion 30) and the app asks for
+  location instead of "Nearby devices", because those versions only deliver Bluetooth scan
+  results with location permission and Location switched on; the permission and connect
+  screens explain this. Trap to remember: with compileSdk 35, `list.reversed()`,
+  `removeFirst()`, `removeLast()` on Java lists bind to methods that only exist from Android 15
+  and crash older devices; the app has none (AppLog's `removeFirst` is on Kotlin's
+  `ArrayDeque`, which is safe).
+- **Screens:** the live screen uses two columns from 720 dp width (figures left; route, map,
+  hills right; each scrolling); the connect screen and the Rides list are at most 720 dp wide,
+  centred; the preview puts the photo left and controls and map right in landscape. The
+  activity is recreated on rotation; the bike connection and ride live in the view model and
+  carry on.
+- **CPUs:** native libraries (MapLibre) for arm64-v8a, armeabi-v7a and x86_64 (Chromebooks,
+  emulators).
 
 ## 6. Code map
 
@@ -374,15 +407,22 @@ use. Before distributing the app publicly, create a private key, store it as a G
 secret, and change `app/build.gradle.kts` to read it from there. Changing the key means
 uninstalling the old app once.
 
-## 10. Test checklist (v0.3, build 6: preview and maps)
+## 10. Test checklist (v0.3, build 7: tablets, older Android, lengths, slider)
 
-1. Rides tab: enter a place, search, tap **Preview** on a long sequence. Check: photos appear,
-   360° photos face the way the sequence goes (not sideways or backwards), Play moves along,
-   the map shows the stretch and a dot at the current photo.
-2. Tap **Ride this** (from the preview or the list). It should no longer fail with HTTP 429;
-   if the elevation service is busy, the ride is built flat with a notice.
-3. Bike tab: the route panel now has a small map with your position.
-4. Log tab → Share log and send it to Claude.
+1. Phone, Rides tab: search a place. Lengths show "about …" first; some may turn into exact
+   lengths within seconds (if the catalogue provides them). Open a preview: the title then says
+   "… km to ride", the real length of the stretch.
+2. In the preview, drag the slider: the position and the map dot follow the finger; the photo
+   changes when you pause or let go, and matches the position.
+3. Tablet: install the same APK. On Android 11 or older, the app asks for location (needed for
+   Bluetooth scanning there) and Location must be on. Connect the bike, ride a little.
+4. Tablet in landscape: the live screen shows two columns; the Rides list is centred; the
+   preview shows the photo left and controls and map right.
+5. Send a log ("Share log") from each device; mention the tablet's model and Android version.
+
+## 10a. Earlier checklist (v0.3, build 6: preview and maps, done)
+
+Preview a sequence (photos face forward, Play, map), Ride this, map in the route panel.
 
 ## 10a. Earlier checklist (v0.3, build 5: photo rides, done)
 

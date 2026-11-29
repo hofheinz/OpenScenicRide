@@ -16,14 +16,17 @@ android {
 
     defaultConfig {
         applicationId = "org.openscenicride.app"
-        minSdk = 33
+        // Android 8. Below Android 13 the app uses the older Bluetooth calls (GattClient), and
+        // below Android 12 the older permissions plus location (AndroidManifest, AppRoot).
+        minSdk = 26
         targetSdk = 35
         versionCode = ciBuildNumber ?: 1
         versionName = "0.3.${ciBuildNumber ?: 0}"
 
-        // MapLibre ships native code for every CPU type; phones are ARM, so keep only those.
+        // MapLibre ships native code for every CPU type. Phones and most tablets are ARM;
+        // x86_64 covers Chromebooks and emulators. 32-bit x86 is left out.
         ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
     }
 

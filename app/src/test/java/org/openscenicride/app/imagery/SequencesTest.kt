@@ -101,4 +101,26 @@ class SequencesTest {
         assertEquals("panoramax.openstreetmap.fr", img.host)
         assertEquals(7, img.rank)
     }
+
+    @Test
+    fun sparseSamplesStillGiveAUsefulLengthEstimate() {
+        // A 5.5 km drive (1000 photos ~5.6 m apart), of which the area search saw every 60th
+        // photo: ~330 m apart, so the strict "seen" length is 0 but the estimate is close.
+        val sample = drive("long", 1000).filterIndexed { i, _ -> i % 60 == 0 }
+        val summary = Sequences.summarise(sample, 50.0, 8.0).single()
+        assertEquals(0.0, summary.lengthSeenM, 1.0)
+        assertEquals(16 * 60 * 5.56, summary.estimatedLengthM, 30.0)
+    }
+
+    @Test
+    fun parsesSequenceInfoWhereverTheCatalogueKeepsIt() {
+        val top = PanoramaxProvider.parseSequenceInfo("""{"type":"Collection","id":"s","geovisio:length_km":12.4,"stats:items":{"count":3021}}""")
+        assertEquals(12.4, top.lengthKm!!, 1e-9)
+        assertEquals(3021, top.photoCount)
+        val nested = PanoramaxProvider.parseSequenceInfo("""{"id":"s","properties":{"geovisio:length_km":0.8}}""")
+        assertEquals(0.8, nested.lengthKm!!, 1e-9)
+        val none = PanoramaxProvider.parseSequenceInfo("""{"id":"s","extent":{}}""")
+        assertEquals(null, none.lengthKm)
+        assertTrue("extent" in none.keys)
+    }
 }

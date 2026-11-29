@@ -20,12 +20,23 @@ object Sequences {
     /** Gaps longer than this split a sequence (tunnel, camera paused, GPS jump). */
     const val MAX_GAP_M = 300.0
 
+    /**
+     * For estimates from a sparse sample: consecutive sampled photos are often hundreds of metres
+     * apart along the road, so gaps up to this still count (as straight lines, a lower bound).
+     */
+    const val SAMPLE_MAX_GAP_M = 2000.0
+
     data class Summary(
         val id: String,
         /** Photos of this sequence seen while searching the area (a sample, not all of them). */
         val photosSeen: Int,
         /** Length of the stretch seen, following the photos in order; a lower bound. */
         val lengthSeenM: Double,
+        /**
+         * Estimated length of the sequence near the place: the sampled photos in order, joined
+         * by straight lines across gaps up to [SAMPLE_MAX_GAP_M]. Still on the low side.
+         */
+        val estimatedLengthM: Double,
         val panoramaShare: Double,
         val firstDate: String?,
         val host: String?,
@@ -61,6 +72,7 @@ object Sequences {
                     id = id,
                     photosSeen = photos.size,
                     lengthSeenM = pathLength(ordered),
+                    estimatedLengthM = pathLength(ordered, SAMPLE_MAX_GAP_M),
                     panoramaShare = photos.count { it.isPanorama }.toDouble() / photos.size,
                     firstDate = dates.firstOrNull(),
                     host = photos.firstNotNullOfOrNull { it.host },
@@ -69,7 +81,7 @@ object Sequences {
                     distanceFromCentreM = photos.minOf { distanceM(centreLat, centreLon, it.lat, it.lon) },
                 )
             }
-            .sortedByDescending { it.lengthSeenM }
+            .sortedByDescending { it.estimatedLengthM }
 
     /**
      * Puts photos in the order they were taken: by rank in the sequence when the service gives
@@ -178,12 +190,12 @@ object Sequences {
         return frames
     }
 
-    /** Length along ordered photos, not counting gaps over [MAX_GAP_M]. */
-    fun pathLength(ordered: List<StreetImage>): Double {
+    /** Length along ordered photos, not counting gaps over [maxGapM]. */
+    fun pathLength(ordered: List<StreetImage>, maxGapM: Double = MAX_GAP_M): Double {
         var total = 0.0
         for (k in 1 until ordered.size) {
             val d = distanceM(ordered[k - 1].lat, ordered[k - 1].lon, ordered[k].lat, ordered[k].lon)
-            if (d <= MAX_GAP_M) total += d
+            if (d <= maxGapM) total += d
         }
         return total
     }
