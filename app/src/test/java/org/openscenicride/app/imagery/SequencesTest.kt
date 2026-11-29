@@ -123,4 +123,29 @@ class SequencesTest {
         assertEquals(null, none.lengthKm)
         assertTrue("extent" in none.keys)
     }
+
+    @Test
+    fun photosFromDifferentDaysAreACollectionNotARide() {
+        // A mapping app's "sequence": single photos of shops and benches, days apart.
+        val collection = List(6) { i ->
+            photo("m$i", "mapcomplete", 50.0 + i * 0.001, 8.0, "2025-07-${10 + i * 3}T12:00:00Z")
+        }
+        val summary = Sequences.summarise(collection, 50.0, 8.0).single()
+        assertTrue(summary.timeSpanHours!! > 24.0)
+        assertTrue(summary.scattered)
+        // A real drive takes minutes to hours.
+        val drive = Sequences.summarise(drive("d", 300), 50.0, 8.0).single()
+        assertTrue(drive.timeSpanHours!! < 1.0)
+        assertTrue(!drive.scattered)
+    }
+
+    @Test
+    fun rideFramesCoverEveryPointWithAPhoto() {
+        val route = Route.fromPoints("North", List(101) { GeoPoint(50.0 + it * 0.00009, 8.0) })
+        val photos = List(50) { photo("f$it", "s", 50.0 + it * 0.00009, 8.0, null) }
+        val frames = Sequences.framesAlongRoute(route, photos, spacingM = 10.0, skipRepeats = false)
+        // Photos cover the first ~490 m; with 10 m spacing that is ~50 points, each with a frame.
+        assertTrue("${frames.size}", frames.size in 48..53)
+        assertTrue(frames.zipWithNext().all { (a, b) -> b.distanceM - a.distanceM in 9.9..10.1 })
+    }
 }

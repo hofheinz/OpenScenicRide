@@ -42,10 +42,16 @@ class PanoramaxProvider(
         return parseSequenceInfo(Http.get("$baseUrl/collections/$id", userAgent, ACCEPT))
     }
 
-    /** The photos of one sequence (a single drive or walk), at most [limit], in no promised order. */
-    fun sequence(sequenceId: String, limit: Int): List<StreetImage> {
+    /**
+     * The photos of one sequence, at most [limit], in no promised order; only those inside
+     * [box] when given (a sequence can span a country, or be a collection of scattered photos).
+     */
+    fun sequence(sequenceId: String, limit: Int, box: GeoBox? = null): List<StreetImage> {
         val id = URLEncoder.encode(sequenceId, "UTF-8")
-        return parseSearch(Http.get("$baseUrl/search?collections=$id&limit=$limit", userAgent, ACCEPT))
+        val area = box?.let {
+            "&bbox=" + listOf(it.west, it.south, it.east, it.north).joinToString(",") { v -> String.format(Locale.US, "%.6f", v) }
+        } ?: ""
+        return parseSearch(Http.get("$baseUrl/search?collections=$id$area&limit=$limit", userAgent, ACCEPT))
     }
 
     companion object {

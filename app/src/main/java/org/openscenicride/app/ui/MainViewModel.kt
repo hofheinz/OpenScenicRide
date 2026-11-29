@@ -28,6 +28,7 @@ import org.openscenicride.app.BuildConfig
 import org.openscenicride.app.ble.BikeConnection
 import org.openscenicride.app.ble.BikeScanner
 import org.openscenicride.app.geo.OpenMeteo
+import org.openscenicride.app.imagery.GeoBox
 import org.openscenicride.app.imagery.PanoramaxProvider
 import org.openscenicride.app.imagery.PhotoCoverage
 import org.openscenicride.app.imagery.PhotoLoader
@@ -133,6 +134,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val preview: PreviewState? = null,
         /** Better lengths than the search's estimate, as they become known, by sequence id. */
         val details: Map<String, SequenceDetail> = emptyMap(),
+        /** Where sequences are loaded: the search area with a margin, so a ride stays near the place. */
+        val area: GeoBox? = null,
+        /** Photo collections (photos from different days) left out of the list. */
+        val scatteredHidden: Int = 0,
     )
 
     /**
@@ -170,6 +175,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             ?: Sequences.RoadFilter.ALL,
     )
     val roadFilter: StateFlow<Sequences.RoadFilter> = _roadFilter.asStateFlow()
+
+    /** Order of the search results: nearest first (default) or longest first. */
+    private val _sortNearest = MutableStateFlow(prefs.getBoolean(KEY_SORT_NEAREST, true))
+    val sortNearest: StateFlow<Boolean> = _sortNearest.asStateFlow()
+
+    fun setSortNearest(nearest: Boolean) {
+        _sortNearest.value = nearest
+        prefs.edit().putBoolean(KEY_SORT_NEAREST, nearest).apply()
+    }
 
     /** Downloads and caches street photos; shared by the preview and (soon) the ride player. */
     private val photoLoaderLazy = lazy { PhotoLoader(getApplication(), USER_AGENT) }
@@ -510,8 +524,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     )
                     return@launch
                 }
-                val summaries = withContext(Dispatchers.Default) {
+                val all = withContext(Dispatchers.Default) {
                     Sequences.summarise(found.values, place.lat, place.lon).filter { it.estimatedLengthM >= MIN_SEQUENCE_SEEN_M }
+                }
+                val (scattered, summaries) = all.partition { it.scattered }
+                for (sq in scattered) {
+                    AppLog.d(TAG, "  left out ${sq.id} (${sq.host}): photos over ${sq.timeSpanHours?.roundToInt()} h, a collection, not a ride")
                 }
                 AppLog.d(
                     TAG,
@@ -530,7 +548,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val listed = summaries.take(MAX_SEQUENCES_LISTED)
                 val known = _rides.value.details
-                _rides.value = PhotoRidesState(place = place, sequences = listed, searched = true, details = known)
+                // Load sequences within the search area plus a margin (at least 5 km), so a ride
+                // stays near the place even when its sequence goes on for hundreds of kilometres.
+                val loadRadiusM = radiusM + maxOf(5000.0, radiusM)
+                val dLat = loadRadiusM / 111_195.0
+                val dLon = loadRadiusM / (111_195.0 * kotlin.math.cos(Math.toRadians(place.lat)))
+                val area = GeoBox(place.lon - dLon, place.lat - dLat, place.lon + dLon, place.lat + dLat)
+                _rides.value = PhotoRidesState(
+                    place = place, sequences = listed, searched = true, details = known,
+                    area = area, scatteredHidden = scattered.size,
+                )
                 fetchSequenceDetails(listed)
             } catch (e: CancellationException) {
                 throw e
@@ -609,7 +636,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 AppLog.e(TAG, "Could not load sequence ${summary.id} for a preview", e)
                 _rides.update {
                     if (it.preview?.key != summary.id) it
-                    else it.copy(preview = it.preview.copy(loading = false, error = "Could not load the photos: ${e.message}"))
+                    else it.copy(preview = it.preview.copy(loading = false, error = e.message ?: "Could not load the photos"))
                 }
             }
         }
@@ -620,70 +647,82 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _rides.update { it.copy(preview = null) }
     }
 
+    /** A ride built from a sequence, ready to install or keep. */
+    private class BuiltRide(
+        val gpx: ByteArray,
+        val name: String,
+        val photos: List<StreetImage>,
+        val details: (Route) -> RideLibrary.Details,
+        val elevationNote: String?,
+    )
+
     /**
-     * Turns a sequence into the current route: loads all its photos (or reuses the preview's),
-     * puts them in order, takes the longest stretch without gaps, adds elevations from
-     * Open-Meteo and writes it as GPX. If the elevation service fails, the ride is flat.
+     * Builds a ride from a sequence: loads its photos near the place (or reuses the preview's),
+     * takes the longest stretch without gaps, adds elevations from Open-Meteo and writes GPX.
+     * If the elevation service fails, the ride is flat with a note.
      */
+    private suspend fun buildSequenceRide(summary: Sequences.Summary): BuiltRide {
+        val ordered = loadSequence(summary)
+        val path = Sequences.ridePath(ordered)
+        if (path.size < 2) error("This sequence has too few photos in a row to ride along")
+
+        // The elevation model has 90 m cells; ask for a point every 90 m and let the
+        // route interpolate the rest. 11 km is then ~125 points (2 requests), not ~730.
+        val sampled = OpenMeteo.sampleForElevation(path)
+        _rides.update { it.copy(step = "Fetching elevations (${sampled.size} points)…") }
+        var elevationNote: String? = null
+        val elevationAt = HashMap<Int, Double>()
+        try {
+            val values = withContext(Dispatchers.IO) {
+                OpenMeteo(USER_AGENT).elevations(sampled.map { path[it] }) { seconds ->
+                    AppLog.w(TAG, "Elevation service busy; waiting $seconds s")
+                    _rides.update { it.copy(step = "The elevation service is busy; trying again in $seconds s…") }
+                }
+            }
+            sampled.forEachIndexed { k, i -> values[k]?.let { elevationAt[i] = it } }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.e(TAG, "No elevations for this ride; it will be flat", e)
+            elevationNote = "The elevation service did not answer (${e.message}), so this ride is flat. " +
+                "Build it again later to get its hills."
+        }
+        val points = path.mapIndexed { i, (lat, lon) -> GeoPoint(lat, lon, elevationAt[i]) }
+        val placeName = _rides.value.place?.name
+        val name = listOfNotNull("Photo ride" + (placeName?.let { " near $it" } ?: ""), summary.firstDate).joinToString(", ")
+        val description = "Along Panoramax sequence ${summary.id} (photos by Panoramax contributors, " +
+            "mostly CC BY-SA 4.0). ${OpenMeteo.ELEVATION_CREDIT}."
+        val gpx = GpxWriter.write(name, description, points).toByteArray()
+        AppLog.d(
+            TAG,
+            "Photo ride from sequence ${summary.id}: ${ordered.size} photos, ${path.size} route points, ${elevationAt.size} elevations",
+        )
+        val speed = Sequences.typicalSpeedKmh(ordered) ?: summary.typicalSpeedKmh
+        return BuiltRide(gpx, name, ordered, { route ->
+            RideLibrary.Details(
+                name = name,
+                source = RideLibrary.SOURCE_PANORAMAX,
+                lengthM = route.lengthM,
+                ascentM = route.totalAscentM,
+                sequenceId = summary.id,
+                place = placeName,
+                capturedOn = summary.firstDate,
+                travel = Sequences.Travel.of(speed).name,
+                typicalSpeedKmh = speed,
+                panoramaShare = summary.panoramaShare,
+            )
+        }, elevationNote)
+    }
+
+    /** Builds a ride from a sequence and makes it the current route. */
     fun rideSequence(summary: Sequences.Summary) {
         if (_rides.value.building != null || _rides.value.searching) return
         _rides.update { it.copy(building = summary.id, step = "Loading the photos of this sequence…", error = null) }
         viewModelScope.launch {
             try {
-                val ordered = loadSequence(summary)
-                val path = Sequences.ridePath(ordered)
-                if (path.size < 2) error("This sequence has too few photos in a row to ride along")
-
-                // The elevation model has 90 m cells; ask for a point every 90 m and let the
-                // route interpolate the rest. 11 km is then ~125 points (2 requests), not ~730.
-                val sampled = OpenMeteo.sampleForElevation(path)
-                _rides.update { it.copy(step = "Fetching elevations (${sampled.size} points)…") }
-                var elevationNote: String? = null
-                val elevationAt = HashMap<Int, Double>()
-                try {
-                    val values = withContext(Dispatchers.IO) {
-                        OpenMeteo(USER_AGENT).elevations(sampled.map { path[it] }) { seconds ->
-                            AppLog.w(TAG, "Elevation service busy; waiting $seconds s")
-                            _rides.update { it.copy(step = "The elevation service is busy; trying again in $seconds s…") }
-                        }
-                    }
-                    sampled.forEachIndexed { k, i -> values[k]?.let { elevationAt[i] = it } }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    AppLog.e(TAG, "No elevations for this ride; it will be flat", e)
-                    elevationNote = "The elevation service did not answer (${e.message}), so this ride is flat. " +
-                        "Build it again later to get its hills."
-                }
-                val points = path.mapIndexed { i, (lat, lon) -> GeoPoint(lat, lon, elevationAt[i]) }
-                val placeName = _rides.value.place?.name
-                val name = listOfNotNull(
-                    "Photo ride" + (placeName?.let { " near $it" } ?: ""),
-                    summary.firstDate,
-                ).joinToString(", ")
-                val description = "Along Panoramax sequence ${summary.id} (photos by Panoramax contributors, " +
-                    "mostly CC BY-SA 4.0). ${OpenMeteo.ELEVATION_CREDIT}."
-                val gpx = GpxWriter.write(name, description, points).toByteArray()
-                AppLog.d(
-                    TAG,
-                    "Photo ride from sequence ${summary.id}: ${ordered.size} photos, ${path.size} route points, " +
-                        "${elevationAt.size} elevations",
-                )
-                installRoute(gpx, name, photos = ordered, details = { route ->
-                    RideLibrary.Details(
-                        name = name,
-                        source = RideLibrary.SOURCE_PANORAMAX,
-                        lengthM = route.lengthM,
-                        ascentM = route.totalAscentM,
-                        sequenceId = summary.id,
-                        place = placeName,
-                        capturedOn = summary.firstDate,
-                        travel = (Sequences.typicalSpeedKmh(ordered)?.let { Sequences.Travel.of(it) } ?: summary.travel).name,
-                        typicalSpeedKmh = Sequences.typicalSpeedKmh(ordered) ?: summary.typicalSpeedKmh,
-                        panoramaShare = summary.panoramaShare,
-                    )
-                })
-                if (elevationNote != null) _ride.update { it.copy(error = elevationNote) }
+                val built = buildSequenceRide(summary)
+                installRoute(built.gpx, built.name, photos = built.photos, details = built.details)
+                if (built.elevationNote != null) _ride.update { it.copy(error = built.elevationNote) }
                 _rides.update { it.copy(building = null, step = null, preview = null) }
                 _rideReady.update { it + 1 }
             } catch (e: CancellationException) {
@@ -695,11 +734,44 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Builds a ride from a sequence and keeps it as a favourite, without riding it now. */
+    fun saveSequenceAsFavorite(summary: Sequences.Summary) {
+        if (_rides.value.building != null || _rides.value.searching) return
+        _rides.update { it.copy(building = summary.id, step = "Saving this ride as a favourite…", error = null) }
+        viewModelScope.launch {
+            try {
+                val built = buildSequenceRide(summary)
+                withContext(Dispatchers.IO) {
+                    val route = Route.fromGpx(built.gpx, built.name)
+                    val entry = rideLibrary.record(built.gpx, built.photos, built.details(route), System.currentTimeMillis())
+                    rideLibrary.setFavorite(entry.id, true)
+                }
+                refreshLibrary()
+                AppLog.d(TAG, "Saved sequence ${summary.id} as a favourite")
+                _rides.update { it.copy(building = null, step = null) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.e(TAG, "Could not save sequence ${summary.id}", e)
+                _rides.update { it.copy(building = null, step = null, error = "Could not save this ride: ${e.message}") }
+            }
+        }
+    }
+
+    /** The library entry made from this sequence, if it was ridden or saved before. */
+    fun libraryEntryFor(sequenceId: String): RideLibrary.Entry? =
+        _library.value.firstOrNull { it.details.sequenceId == sequenceId }
+
     /** All photos of a sequence, in order; reused when the same sequence was loaded last. */
     private suspend fun loadSequence(summary: Sequences.Summary): List<StreetImage> {
         loadedSequence?.let { (id, photos) -> if (id == summary.id) return photos }
-        val photos = withContext(Dispatchers.IO) {
-            PanoramaxProvider(userAgent = USER_AGENT).sequence(summary.id, SEQUENCE_LIMIT)
+        val area = _rides.value.area
+        val provider = PanoramaxProvider(userAgent = USER_AGENT)
+        var photos = withContext(Dispatchers.IO) { provider.sequence(summary.id, SEQUENCE_LIMIT, area) }
+        if (photos.isEmpty() && area != null) {
+            // In case the catalogue does not combine the two filters: load without the area.
+            AppLog.w(TAG, "Sequence ${summary.id}: nothing within the search area; loading without it")
+            photos = withContext(Dispatchers.IO) { provider.sequence(summary.id, SEQUENCE_LIMIT) }
         }
         if (photos.size >= SEQUENCE_LIMIT) AppLog.w(TAG, "Sequence ${summary.id} has $SEQUENCE_LIMIT photos or more; using the first ones")
         val ordered = withContext(Dispatchers.Default) { Sequences.order(photos) }
@@ -709,8 +781,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 (if (photos.isNotEmpty() && photos.all { it.rank != null }) "rank" else "capture time") +
                 ", ${(Sequences.pathLength(ordered) / 1000).fmt(1)} km",
         )
-        loadedSequence = summary.id to ordered
         val rideLength = Sequences.pathLength(Sequences.longestRun(ordered))
+        if (rideLength < Sequences.MIN_RIDE_M) {
+            AppLog.w(TAG, "Sequence ${summary.id}: longest stretch near the place is ${rideLength.roundToInt()} m; not a ride")
+            error(
+                "Its photos near ${_rides.value.place?.name ?: "this place"} do not form a continuous ride " +
+                    "(the longest stretch is ${rideLength.roundToInt()} m). It may be a collection of single photos, " +
+                    "for example from a mapping app.",
+            )
+        }
+        loadedSequence = summary.id to ordered
         _rides.update { state ->
             val old = state.details[summary.id] ?: SequenceDetail()
             state.copy(details = state.details + (summary.id to old.copy(rideLengthM = rideLength)))
@@ -1019,6 +1099,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private const val PREVIEW_FRAME_SPACING_M = 30.0
         private const val KEY_RIDES_RADIUS_KM = "ridesRadiusKm"
         private const val KEY_ROAD_FILTER = "roadFilter"
+        private const val KEY_SORT_NEAREST = "ridesSortNearest"
         const val DEFAULT_RIDES_RADIUS_KM = 5
         val RIDES_RADIUS_CHOICES_KM = listOf(2, 5, 10, 20)
         private const val DISCOVERY_CELL_M = 1500.0

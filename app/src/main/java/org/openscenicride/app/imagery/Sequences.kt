@@ -46,9 +46,23 @@ object Sequences {
         val distanceFromCentreM: Double,
         /** Typical speed while the photos were taken (median between sampled photos); null if unknown. */
         val typicalSpeedKmh: Double? = null,
+        /** Hours between the first and the last sampled photo; null if the photos have no times. */
+        val timeSpanHours: Double? = null,
     ) {
         val travel: Travel get() = Travel.of(typicalSpeedKmh)
+
+        /**
+         * Photos taken on different days are not one ride but a collection: mapping apps such as
+         * MapComplete file all of a user's point photos into one long-running "sequence".
+         */
+        val scattered: Boolean get() = (timeSpanHours ?: 0.0) > MAX_RIDE_SPAN_HOURS
     }
+
+    /** A ride is photographed in one go; a "sequence" spanning longer is a photo collection. */
+    const val MAX_RIDE_SPAN_HOURS = 24.0
+
+    /** Below this, the stretch near the place is no ride (scattered photos, a parking lot …). */
+    const val MIN_RIDE_M = 300.0
 
     /**
      * How a sequence was captured, judged by speed: a hint at the kind of road. Motorway drives
@@ -123,6 +137,7 @@ object Sequences {
                     startLon = ordered.first().lon,
                     distanceFromCentreM = photos.minOf { distanceM(centreLat, centreLon, it.lat, it.lon) },
                     typicalSpeedKmh = typicalSpeedKmh(ordered),
+                    timeSpanHours = timeSpanHours(photos),
                 )
             }
             .sortedByDescending { it.estimatedLengthM }
@@ -262,34 +277,70 @@ object Sequences {
         return speeds[speeds.size / 2]
     }
 
+    /** Hours between the earliest and the latest capture time; null without usable times. */
+    fun timeSpanHours(photos: List<StreetImage>): Double? {
+        val times = photos.mapNotNull { epochMillis(it.capturedAt) }
+        if (times.size < 2) return null
+        return (times.max() - times.min()) / 3_600_000.0
+    }
+
     /**
-     * Slideshow frames along a planned route, for routes not built from one sequence: every
-     * [spacingM] metres, the nearest photo within [PhotoCoverage.MATCH_RADIUS_M], preferring one
-     * that looks the way the route goes. Stretches without photos get no frames.
+     * Photo frames along a route: every [spacingM] metres, the nearest photo within
+     * [PhotoCoverage.MATCH_RADIUS_M], preferring one that looks the way the route goes, with the
+     * route's direction there (measured over ±15 m, so GPS jitter does not swing the view).
+     * Stretches without photos get no frames. With [skipRepeats], a photo nearest at several
+     * points in a row gets one frame (slideshows); without, every point gets one (the ride view,
+     * which needs to know where the photos end).
      */
-    fun framesAlongRoute(route: Route, photos: List<StreetImage>, spacingM: Double = 30.0): List<Frame> {
+    fun framesAlongRoute(
+        route: Route,
+        photos: List<StreetImage>,
+        spacingM: Double = 30.0,
+        skipRepeats: Boolean = true,
+    ): List<Frame> {
         if (photos.isEmpty()) return emptyList()
+        // Grid of ~20 m cells, so each point only looks at photos in its neighbourhood.
+        val midLat = route.at(route.lengthM / 2).lat
+        val cellLat = PhotoCoverage.MATCH_RADIUS_M / M_PER_DEG
+        val cellLon = PhotoCoverage.MATCH_RADIUS_M / (M_PER_DEG * cos(Math.toRadians(midLat)))
+        fun key(ix: Long, iy: Long) = (ix shl 32) xor (iy and 0xffffffffL)
+        val grid = HashMap<Long, MutableList<Int>>()
+        photos.forEachIndexed { i, img ->
+            grid.getOrPut(key(kotlin.math.floor(img.lon / cellLon).toLong(), kotlin.math.floor(img.lat / cellLat).toLong())) { ArrayList() }.add(i)
+        }
         val frames = ArrayList<Frame>()
         var d = 0.0
         while (d <= route.lengthM) {
             val p = route.at(d)
+            val behind = route.at(d - HEADING_BASE_M)
+            val ahead = route.at(d + HEADING_BASE_M)
+            val heading = Route.bearing(behind.lat, behind.lon, ahead.lat, ahead.lon)
+            val ix = kotlin.math.floor(p.lon / cellLon).toLong()
+            val iy = kotlin.math.floor(p.lat / cellLat).toLong()
             var best = -1
             var bestScore = Double.MAX_VALUE
-            for ((i, img) in photos.withIndex()) {
-                val dist = distanceM(p.lat, p.lon, img.lat, img.lon)
-                if (dist > PhotoCoverage.MATCH_RADIUS_M) continue
-                // Photos looking the wrong way count as if they were 30 m further away.
-                val score = dist + if (PhotoCoverage.facesForward(img, p.headingDeg)) 0.0 else 30.0
-                if (score < bestScore) {
-                    bestScore = score
-                    best = i
+            for (dx in -1L..1L) {
+                for (dy in -1L..1L) {
+                    for (i in grid[key(ix + dx, iy + dy)] ?: continue) {
+                        val img = photos[i]
+                        val dist = distanceM(p.lat, p.lon, img.lat, img.lon)
+                        if (dist > PhotoCoverage.MATCH_RADIUS_M) continue
+                        // Photos looking the wrong way count as if they were 30 m further away.
+                        val score = dist + if (PhotoCoverage.facesForward(img, heading)) 0.0 else 30.0
+                        if (score < bestScore) {
+                            bestScore = score
+                            best = i
+                        }
+                    }
                 }
             }
-            if (best >= 0 && frames.lastOrNull()?.photoIndex != best) frames.add(Frame(best, d, p.headingDeg))
+            if (best >= 0 && !(skipRepeats && frames.lastOrNull()?.photoIndex == best)) frames.add(Frame(best, d, heading))
             d += spacingM
         }
         return frames
     }
+
+    private const val HEADING_BASE_M = 15.0
 
     /** Length along ordered photos, not counting gaps over [maxGapM]. */
     fun pathLength(ordered: List<StreetImage>, maxGapM: Double = MAX_GAP_M): Double {

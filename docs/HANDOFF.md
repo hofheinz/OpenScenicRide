@@ -262,6 +262,18 @@ the way, from one camera, in one light. It complements planned routes; it does n
   bike < 30, by car < 85, fast road above. Filters: All, No fast roads, Bike & foot (the last
   hides sequences without usable times). Shown on each card; logged. Cheap and keyless, but
   only a proxy: a car on a scenic country road at 70 km/h counts as "by car".
+- Photo collections (build 9): a Panoramax "sequence" is not always a ride. MapComplete (an
+  OSM editing app) files each user's point photos into one long-running sequence spanning
+  months and countries. Build 8 listed one near Haiger as "150 km" (the catalogue's length)
+  and, loading its first 6000 photos, built a 2 km ride in Spain. Now: sequences whose sampled
+  photos span more than 24 h are left out of the list (with a note); sequences are loaded only
+  within the search area plus a margin (`/api/search?collections=<id>&bbox=…`, falling back to
+  no bbox if that returns nothing); and a stretch under 300 m near the place is refused with
+  an explanation. The list's length is "about … here" (estimate) or "… to ride" (once loaded);
+  the catalogue's length shows as "whole sequence … km".
+- Order (build 9): nearest first (default) or longest first; distance is to the nearest photo.
+- Favourites from the search (build 9): ☆ on a result or in its preview builds the ride (with
+  elevations) and keeps it as a favourite without riding it now.
 - Lengths in the list (build 7): the search sample is sparse (40 photos per 1.5 km cell), so
   build 5–6's "length seen" (only gaps ≤ 300 m counted) was often 50× too short. Now the list
   shows, best first: the length of the stretch a ride would follow (known once the sequence
