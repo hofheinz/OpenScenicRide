@@ -36,6 +36,7 @@ import org.openscenicride.app.imagery.RideFrames
 import org.openscenicride.app.imagery.Sequences
 import org.openscenicride.app.imagery.StreetImage
 import org.openscenicride.app.library.RideLibrary
+import org.openscenicride.app.ride.RideService
 import org.openscenicride.app.log.AppLog
 import org.openscenicride.app.route.GeoPoint
 import org.openscenicride.app.route.GpxWriter
@@ -213,6 +214,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var photoJob: Job? = null
 
     private val physics = RiderPhysics()
+    private var rideServiceRunning = false
     private var scanTimeout: Job? = null
 
     init {
@@ -224,6 +226,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { restoreRoute() }
         viewModelScope.launch { refreshLibrary() }
         viewModelScope.launch { runPhysics() }
+        viewModelScope.launch {
+            // Keep the ride alive in the background while a bike is (or is becoming) connected.
+            connection.status.collect { status ->
+                val bike = when (status) {
+                    is BikeConnection.Status.Connecting -> status.deviceName
+                    is BikeConnection.Status.Connected -> status.deviceName
+                    is BikeConnection.Status.Reconnecting -> status.last.deviceName
+                    else -> null
+                }
+                if (bike != null && !rideServiceRunning) {
+                    rideServiceRunning = true
+                    RideService.start(getApplication(), bike)
+                } else if (bike == null && rideServiceRunning) {
+                    rideServiceRunning = false
+                    RideService.stop(getApplication())
+                }
+            }
+        }
         viewModelScope.launch {
             // Re-apply the grade whenever a bike becomes ready, so auto resistance starts right away.
             connection.status.collect { status ->
@@ -1164,6 +1184,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             ?: BikeConnection.Protocol.AUTO
 
     override fun onCleared() {
+        if (rideServiceRunning) RideService.stop(getApplication())
         if (photoLoaderLazy.isInitialized()) photoLoader.close()
         scanner.stop()
         connection.shutdown()

@@ -84,7 +84,8 @@ fun StreetPhoto(
                 }
             }
         }
-        if (shown == null || failed) {
+        // A photo that fails to load leaves the previous one in place; only say so when there is none.
+        if (shown == null) {
             Text(
                 if (failed) "This photo could not be loaded" else "Loading photo…",
                 color = Color.White,

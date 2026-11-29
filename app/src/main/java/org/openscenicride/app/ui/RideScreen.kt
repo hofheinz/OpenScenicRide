@@ -19,15 +19,19 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
@@ -39,6 +43,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import org.openscenicride.app.ble.BikeConnection
 import org.openscenicride.app.imagery.RideFrames
+import org.openscenicride.app.imagery.StreetImage
 import org.openscenicride.app.ui.theme.MetricTextStyle
 import java.util.Locale
 
@@ -80,23 +85,40 @@ fun RideScreen(vm: MainViewModel) {
         for (url in urls) launch { vm.photoLoader.load(url) }
     }
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    // The map lies under the photo once a stretch without photos has been met, and stays (a
+    // map that comes and goes would be rebuilt each time); the photo fades out over it at a
+    // gap and back in after it.
+    var lastPhoto by remember { mutableStateOf<Pair<StreetImage, Double>?>(null) }
+    val shownPhoto = if (frame != null && photo != null) photo to frame.headingDeg else lastPhoto
+    var mapNeeded by remember(route) { mutableStateOf(false) }
+    SideEffect {
         if (frame != null && photo != null) {
-            StreetPhoto(
-                vm.photoLoader,
-                photo,
-                frame.headingDeg,
-                Modifier.fillMaxSize(),
-                cornerRadius = 0.dp,
-                zoomFraction = { shownPhoto ->
-                    val index = frames.indexOf(shownPhoto)
-                    if (index < 0) 1f else frames.stretchFraction(index, progress)
-                },
-            )
+            if (lastPhoto?.first?.id != photo.id) lastPhoto = photo to frame.headingDeg
         } else {
+            mapNeeded = true
+        }
+    }
+    val photoAlpha by animateFloatAsState(if (photo != null) 1f else 0f, tween(PHOTO_FADE_MS), label = "photo-over-map")
+
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        if (mapNeeded) {
             val path = remember(route) { route.pathPoints() }
             val here = route.at(progress)
             RouteMap(path = path, position = here.lat to here.lon, modifier = Modifier.fillMaxSize(), interactive = false)
+        }
+        shownPhoto?.let { (p0, heading) ->
+            val f = frames
+            StreetPhoto(
+                vm.photoLoader,
+                p0,
+                heading,
+                Modifier.fillMaxSize().alpha(photoAlpha),
+                cornerRadius = 0.dp,
+                zoomFraction = { p ->
+                    val index = f?.indexOf(p) ?: -1
+                    if (f == null || index < 0) 1f else f.stretchFraction(index, progress)
+                },
+            )
         }
 
         Box(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp)) {
@@ -209,6 +231,8 @@ private fun Figure(label: String, value: String?, unit: String) {
         )
     }
 }
+
+private const val PHOTO_FADE_MS = 700
 
 /** How many frames (of 10 m) ahead to load. */
 private const val PREFETCH_FRAMES = 15

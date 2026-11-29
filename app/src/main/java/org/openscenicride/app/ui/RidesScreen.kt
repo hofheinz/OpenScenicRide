@@ -176,7 +176,7 @@ private fun FindRides(vm: MainViewModel, rides: MainViewModel.PhotoRidesState, l
         if (sortNearest) {
             list.sortedBy { it.distanceFromCentreM }
         } else {
-            list.sortedByDescending { rides.details[it.id]?.rideLengthM ?: it.estimatedLengthM }
+            list.sortedByDescending { shownLengthM(rides.details[it.id], it) }
         }
     }
     if (rides.searched && !busy && rides.error == null) {
@@ -589,13 +589,25 @@ private const val DRAG_SETTLE_MS = 300L
  * The length to show for a sequence: the stretch that would be ridden (once loaded), else the
  * estimate of what the search saw near the place.
  */
-private fun lengthLabel(detail: MainViewModel.SequenceDetail?, sequence: Sequences.Summary): String = when {
-    detail?.rideLengthM != null -> "${(detail.rideLengthM / 1000).format(1)} km to ride"
-    // The whole sequence lies in the area searched: its own length is the ride's.
-    detail?.wholeInArea == true && detail.lengthKm != null -> "${detail.lengthKm.format(1)} km"
-    // The catalogue's length is the whole sequence, which can go on far beyond the place (or be
-    // a scattered collection); the estimate is what was seen nearby.
-    else -> "about ${(sequence.estimatedLengthM / 1000).format(1)} km here"
+private fun lengthLabel(detail: MainViewModel.SequenceDetail?, sequence: Sequences.Summary): String {
+    val km = (shownLengthM(detail, sequence) / 1000).format(1)
+    return when {
+        detail?.rideLengthM != null -> "$km km to ride"
+        detail?.wholeInArea == true && detail.lengthKm != null -> "$km km"
+        else -> "about $km km here"
+    }
+}
+
+/**
+ * The length shown on a card, and the one "Longest first" sorts by (build 11 sorted by another
+ * one): the stretch a ride follows once loaded; else the catalogue's length when the whole
+ * sequence lies in the area searched; else the estimate of what the search saw nearby (the
+ * catalogue's length can cover far more than the place, or a scattered collection).
+ */
+private fun shownLengthM(detail: MainViewModel.SequenceDetail?, sequence: Sequences.Summary): Double = when {
+    detail?.rideLengthM != null -> detail.rideLengthM
+    detail?.wholeInArea == true && detail.lengthKm != null -> detail.lengthKm * 1000
+    else -> sequence.estimatedLengthM
 }
 private const val PREFETCH_AHEAD = 4
 private const val SLIDE_MS = 1200L

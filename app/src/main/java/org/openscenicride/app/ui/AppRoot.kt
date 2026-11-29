@@ -89,6 +89,22 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
         status is BikeConnection.Status.Connecting ||
         status is BikeConnection.Status.Reconnecting ||
         rideViewOpen
+    // Android 13+: ask once for notifications when the bike first connects, so the "ride in
+    // progress" notice of background riding can show. Declining changes nothing else.
+    val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        AppLog.d("App", "Notification permission: $granted")
+    }
+    var askedNotifications by rememberSaveable { mutableStateOf(false) }
+    val connected = status is BikeConnection.Status.Connected
+    LaunchedEffect(connected) {
+        if (connected && !askedNotifications && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            askedNotifications = true
+            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
     val view = LocalView.current
     DisposableEffect(keepAwake) {
         view.keepScreenOn = keepAwake

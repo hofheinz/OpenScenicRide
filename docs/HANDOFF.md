@@ -22,8 +22,10 @@ library (history and favourites, section 5f); tested. Build 9 fixes rides built 
 photo collections (a "150 km" ride near Haiger that led to Spain) and adds sorting and
 favourites from the search. Build 10 adds the **ride view** (section 5g); tested: works well.
 Build 11: consistent lengths in the ride list, bigger favourite stars, riding only a section
-of a route, moving to another spot during a ride, and a forward zoom between photos. Pending
-test.
+of a route, moving to another spot during a ride, and a forward zoom between photos; tested
+OK except "Longest first" still not sorting by the shown length. Build 12 fixes that and adds
+riding in the background (section 5h) and smoother photo/map gaps. Build 13 adds offline
+photos for favourites (section 5i). Both pending test.
 
 ## 1. Goal
 
@@ -277,6 +279,8 @@ the way, from one camera, in one light. It complements planned routes; it does n
   an explanation. The list's length is "about … here" (estimate) or "… to ride" (once loaded);
   the catalogue's length shows as "whole sequence … km".
 - Order (build 9): nearest first (default) or longest first; distance is to the nearest photo.
+  Build 12: "Longest first" sorts by the length the card shows (`shownLengthM`); build 11 sorted
+  by "to ride" or the estimate while some cards showed the catalogue's length.
 - Lengths, build 11: builds 9–10 loaded rides from the search area plus a margin of at least
   5 km, while the estimate covered only the search area, so "about … here" and "… to ride"
   could differ threefold. Now both use the search area (+1 km); the estimate counts gaps up to
@@ -384,8 +388,22 @@ the way, from one camera, in one light. It complements planned routes; it does n
   kept) and installs it like any route, with the same photo list; it goes into the history
   as "Name (km a–b)", the full route stays there. Library previews now follow the stored
   route, so a shortened ride previews only its section.
-- Known limits: switching between photo and map at gaps recreates the map each time; no
-  foreground service, so the ride stops if the app goes to the background.
+- Gaps (build 12): the map is created at the first stretch without photos and then stays under
+  the photo; the photo fades out over it (700 ms) and back in. A photo that fails to load
+  leaves the previous one shown.
+
+## 5h. Riding in the background (build 12)
+
+- `ride/RideService.kt`: a foreground service (type `connectedDevice`, ongoing low-importance
+  notification "Riding with …", tap opens the app) plus a partial wake lock (6 h safety
+  timeout). It does not own the connection: it keeps the process and CPU alive so the view
+  model's Bluetooth session and physics go on with the screen locked or another app in front.
+- `MainViewModel` starts it when the connection is connecting, connected or reconnecting, and
+  stops it when idle or failed, and in `onCleared` (app closed from recent apps: the ride ends).
+- Manifest: FOREGROUND_SERVICE, FOREGROUND_SERVICE_CONNECTED_DEVICE (Android 14 also requires a
+  Bluetooth runtime permission, which the app has), WAKE_LOCK, POST_NOTIFICATIONS. On Android
+  13+ the app asks for notifications once when the bike first connects; if declined, the
+  service still runs, only its notification is hidden.
 
 ## 6. Code map
 
@@ -501,7 +519,18 @@ use. Before distributing the app publicly, create a private key, store it as a G
 secret, and change `app/build.gradle.kts` to read it from there. Changing the key means
 uninstalling the old app once.
 
-## 10. Test checklist (v0.3, build 11)
+## 10. Test checklist (v0.3, builds 12 and 13)
+
+1. Rides → Find → "Longest first": cards in descending order of the length they show.
+2. Connect the bike and start a ride; a "Riding with …" notification appears (on Android 13+
+   after allowing notifications). Switch to another app or lock the screen for a minute while
+   pedalling: on return, the distance has kept counting.
+3. Ride view on a route with gaps: the photo fades into the map and back, without flicker.
+4. Favourites: "Keep photos offline" on a favourite; afterwards, with flight mode on, the
+   favourite's preview and ride view still show photos.
+5. Send a log.
+
+## 10a. Earlier checklist (v0.3, build 11, done)
 
 1. Rides → Find: lengths "about … here" should now be close to "… to ride" after a preview;
    some show an exact length straight away (sequences entirely inside the area).
