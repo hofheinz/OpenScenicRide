@@ -405,6 +405,22 @@ the way, from one camera, in one light. It complements planned routes; it does n
   13+ the app asks for notifications once when the bike first connects; if declined, the
   service still runs, only its notification is hidden.
 
+## 5i. Offline photos for favourites (build 13)
+
+- On a favourite with photos: "Keep photos offline (≈ N MB)". The app picks the photo the
+  ride would show every ~20 m (`Sequences.framesAlongRoute`, 20 m, repeats skipped), downloads
+  each full `sd` photo once (not into the shared cache; 3 at a time) and keeps only the
+  forward view (`library/OfflinePhotos.kt`): a 110° × 73° window of a 360° photo towards the
+  direction of travel (626 × 417 px, ~50 kB JPEG), or a flat photo whole, at most 1280 px
+  wide. Roughly 25–30 MB per 10 km.
+- Stored in the ride's folder (`offline/<photo id>.jpg`, index `offline.json` written last, so
+  an interrupted save counts as none). `RideLibrary.offlinePhotos` maps the ride's photo list
+  to the kept files (`file:` URLs, flat, facing the stored direction); riding or previewing
+  from the library uses them when present, otherwise the online photos. The photo loader reads
+  `file:` URLs directly. Removing the ride (or "Remove" next to the offline size) deletes them.
+- Trade-off: offline photos are cut for a landscape-ish view; on a phone in portrait the ride
+  view shows a narrower part of them (more zoomed in) than online 360° photos.
+
 ## 6. Code map
 
 ```
@@ -431,7 +447,10 @@ app/src/main/java/org/openscenicride/app/
     PhotoCoverage.kt           Search boxes along a route, coverage analysis, cache file
     Sequences.kt               Photo rides: discovery grid, ordering, ride path (unit-tested)
   geo/OpenMeteo.kt             Place search and elevations (unit-tested parsing)
-  library/RideLibrary.kt       Ride history and favourites as files (unit-tested)
+  library/RideLibrary.kt       Ride history and favourites as files, offline photo storage
+                               (unit-tested)
+  library/OfflinePhotos.kt     Cuts and encodes the forward view of a photo for offline use
+  ride/RideService.kt          Foreground service and wake lock for riding in the background
   route/GpxWriter.kt           Writes the GPX of a photo ride
   util/Json.kt, util/Http.kt   Small JSON reader/writer (unit-tested); HTTPS GET
   log/                         AppLog (in-app log), LogExport (share file / copy)
@@ -480,8 +499,10 @@ quiet overlay of 3–4 figures.
    provider; coverage check along the route with log summary and cached photo list (tested:
    works; Haiger–Herborn has little coverage); photo rides (tested in build 5, fixed in build 6).
    *Done, pending test:* preview slideshow, maps, photo loading and 360° cropping (section 5d).
-   *Done, pending test:* the ride view (section 5g). *Next:* smoother transitions (zoom between
-   photos), offline photos for favourites, foreground service, KartaView as a second source.
+   *Done:* the ride view (section 5g), forward zoom, riding a section, moving during a ride.
+   *Done, pending test:* riding in the background (5h), offline photos for favourites (5i).
+   *Next candidates:* KartaView as a second photo source; route planning inside the app
+   (milestone 4).
    *Next:* prefetch and cache images along the route; choose the image by position and
    heading (360° panoramas cropped to the direction of travel); smooth crossfade/zoom player;
    map fallback where there is no coverage; attribution and licence display. Mapillary is

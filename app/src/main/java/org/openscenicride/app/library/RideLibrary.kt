@@ -43,6 +43,9 @@ class RideLibrary(private val root: File, private val maxHistory: Int = DEFAULT_
         val favorite: Boolean,
         val photoCount: Int,
         val sizeBytes: Long,
+        /** Photos kept on the phone for riding without a connection (see [saveOfflinePhoto]). */
+        val offlineCount: Int = 0,
+        val offlineBytes: Long = 0,
     )
 
     /** All rides, most recently used first. */
@@ -93,6 +96,60 @@ class RideLibrary(private val root: File, private val maxHistory: Int = DEFAULT_
 
     fun contains(id: String): Boolean = File(File(root, id), INFO_FILE).isFile
 
+    // ----------------------------------------------------------------------- offline photos
+    //
+    // For riding a favourite without a connection, the forward view of each photo along it is
+    // kept as a small JPEG in `<id>/offline/<photo id>.jpg`; `<id>/offline.json` lists them with
+    // the direction each was cut for. Written after all files, so a half-finished save shows as
+    // none.
+
+    fun saveOfflinePhoto(id: String, photoId: String, jpeg: ByteArray) {
+        val dir = File(File(root, id), OFFLINE_DIR).apply { mkdirs() }
+        File(dir, safeName(photoId) + ".jpg").writeBytes(jpeg)
+    }
+
+    /** Records which offline photos are complete, with the direction (degrees) each faces. */
+    fun saveOfflineIndex(id: String, headings: Map<String, Double>) {
+        val dir = File(root, id)
+        if (!dir.isDirectory) return
+        val tmp = File(dir, "$OFFLINE_INDEX.tmp")
+        tmp.writeText(Json.write(mapOf("version" to 1, "photos" to headings)))
+        tmp.renameTo(File(dir, OFFLINE_INDEX))
+    }
+
+    /**
+     * The ride's photos as kept offline: only those with a stored forward view, each pointing to
+     * its file and marked as a flat photo facing the stored direction. Null when there are none.
+     */
+    fun offlinePhotos(id: String, photos: List<StreetImage>): List<StreetImage>? {
+        val headings = offlineIndex(id) ?: return null
+        val dir = File(File(root, id), OFFLINE_DIR)
+        val out = photos.mapNotNull { p ->
+            val heading = headings[p.id] ?: return@mapNotNull null
+            val file = File(dir, safeName(p.id) + ".jpg").takeIf { it.isFile } ?: return@mapNotNull null
+            val url = file.toURI().toString()
+            p.copy(sdUrl = url, thumbUrl = url, hdUrl = null, isPanorama = false, azimuthDeg = heading)
+        }
+        return out.takeIf { it.isNotEmpty() }
+    }
+
+    fun deleteOffline(id: String) {
+        val dir = File(root, id)
+        File(dir, OFFLINE_INDEX).delete()
+        File(dir, OFFLINE_DIR).deleteRecursively()
+    }
+
+    private fun offlineIndex(id: String): Map<String, Double>? {
+        val file = File(File(root, id), OFFLINE_INDEX).takeIf { it.isFile } ?: return null
+        @Suppress("UNCHECKED_CAST")
+        val m = runCatching { Json.parse(file.readText()) as? Map<String, Any?> }.getOrNull() ?: return null
+        @Suppress("UNCHECKED_CAST")
+        val photos = m["photos"] as? Map<String, Any?> ?: return null
+        return photos.mapNotNull { (k, v) -> (v as? Number)?.toDouble()?.let { k to it } }.toMap()
+    }
+
+    private fun safeName(photoId: String) = photoId.replace(Regex("[^A-Za-z0-9._-]"), "_")
+
     private fun prune() {
         list().filter { !it.favorite }.drop(maxHistory).forEach { delete(it.id) }
     }
@@ -135,6 +192,7 @@ class RideLibrary(private val root: File, private val maxHistory: Int = DEFAULT_
             typicalSpeedKmh = m.num("typicalSpeedKmh"),
             panoramaShare = m.num("panoramaShare"),
         )
+        val offlineDir = File(dir, OFFLINE_DIR)
         return Entry(
             id = dir.name,
             details = details,
@@ -143,6 +201,8 @@ class RideLibrary(private val root: File, private val maxHistory: Int = DEFAULT_
             favorite = m["favorite"] == true,
             photoCount = m.num("photoCount")?.toInt() ?: 0,
             sizeBytes = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() },
+            offlineCount = offlineIndex(dir.name)?.size ?: 0,
+            offlineBytes = if (offlineDir.isDirectory) offlineDir.walkTopDown().filter { it.isFile }.sumOf { it.length() } else 0,
         )
     }
 
@@ -153,6 +213,8 @@ class RideLibrary(private val root: File, private val maxHistory: Int = DEFAULT_
         private const val ROUTE_FILE = "route.gpx"
         private const val PHOTOS_FILE = "photos.json"
         private const val INFO_FILE = "ride.json"
+        private const val OFFLINE_DIR = "offline"
+        private const val OFFLINE_INDEX = "offline.json"
 
         /** Identifies a GPX file by checksum and size; the same as the route key used elsewhere. */
         fun keyOf(bytes: ByteArray): String = CRC32().apply { update(bytes) }.value.toString(16) + "-" + bytes.size

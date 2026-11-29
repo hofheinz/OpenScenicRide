@@ -35,12 +35,14 @@ import org.openscenicride.app.imagery.PhotoLoader
 import org.openscenicride.app.imagery.RideFrames
 import org.openscenicride.app.imagery.Sequences
 import org.openscenicride.app.imagery.StreetImage
+import org.openscenicride.app.library.OfflinePhotos
 import org.openscenicride.app.library.RideLibrary
 import org.openscenicride.app.ride.RideService
 import org.openscenicride.app.log.AppLog
 import org.openscenicride.app.route.GeoPoint
 import org.openscenicride.app.route.GpxWriter
 import org.openscenicride.app.route.Route
+import org.openscenicride.app.util.Http
 import org.openscenicride.app.sim.ResistanceMapper
 import org.openscenicride.app.sim.RiderPhysics
 import java.io.File
@@ -908,7 +910,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val (gpx, photos) = withContext(Dispatchers.IO) {
                     val bytes = rideLibrary.gpx(entry.id) ?: error("The ride's route file is missing")
-                    bytes to rideLibrary.photos(entry.id)
+                    bytes to photosFor(entry.id)
                 }
                 installRoute(gpx, entry.details.name, photos = photos)
                 withContext(Dispatchers.IO) { rideLibrary.touch(entry.id, System.currentTimeMillis()) }
@@ -938,7 +940,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val ready = withContext(Dispatchers.IO) {
                     val bytes = rideLibrary.gpx(entry.id) ?: error("The ride's route file is missing")
                     val route = Route.fromGpx(bytes, entry.details.name)
-                    val photos = rideLibrary.photos(entry.id).orEmpty()
+                    val photos = photosFor(entry.id).orEmpty()
                     // Along the stored route, so a shortened ride previews just its section.
                     Triple(photos, Sequences.framesAlongRoute(route, photos, PREVIEW_FRAME_SPACING_M), route.pathPoints())
                 }
@@ -957,6 +959,96 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
+    }
+
+    // ----------------------------------------------------------------------- offline photos
+
+    /** Saving a favourite's photos for offline riding: progress by ride id. */
+    data class OfflineProgress(val done: Int, val total: Int)
+
+    private val _offline = MutableStateFlow<Map<String, OfflineProgress>>(emptyMap())
+    val offline: StateFlow<Map<String, OfflineProgress>> = _offline.asStateFlow()
+
+    /** Rough size of a ride's offline photos before saving them: one every [OFFLINE_SPACING_M]. */
+    fun offlineEstimateBytes(entry: RideLibrary.Entry): Long =
+        (entry.details.lengthM / OFFLINE_SPACING_M).toLong().coerceAtLeast(1) * OfflinePhotos.TYPICAL_BYTES
+
+    /**
+     * Keeps the photos of a ride on the phone, so it can be previewed and ridden without a
+     * connection: for each photo the ride view would show (one every ~20 m), the forward view
+     * is cut out and stored as a small JPEG. The full photos are downloaded once, not cached.
+     */
+    fun keepOffline(entry: RideLibrary.Entry) {
+        if (_offline.value.containsKey(entry.id)) return
+        _offline.update { it + (entry.id to OfflineProgress(0, 0)) }
+        viewModelScope.launch {
+            try {
+                val (photos, targets) = withContext(Dispatchers.Default) {
+                    val bytes = withContext(Dispatchers.IO) { rideLibrary.gpx(entry.id) } ?: error("The ride's route file is missing")
+                    val route = Route.fromGpx(bytes, entry.details.name)
+                    val all = withContext(Dispatchers.IO) { rideLibrary.photos(entry.id) }.orEmpty()
+                    // The photo for each ~20 m, facing the way the route goes there.
+                    val frames = Sequences.framesAlongRoute(route, all, OFFLINE_SPACING_M, skipRepeats = true)
+                    val firstHeading = LinkedHashMap<Int, Double>()
+                    for (f in frames) firstHeading.putIfAbsent(f.photoIndex, f.headingDeg)
+                    all to firstHeading
+                }
+                if (targets.isEmpty()) error("No photos are known along this ride")
+                _offline.update { it + (entry.id to OfflineProgress(0, targets.size)) }
+                AppLog.d(TAG, "Keeping ${targets.size} photos offline for \"${entry.details.name}\"")
+                val saved = ConcurrentHashMap<String, Double>()
+                val failed = AtomicInteger()
+                withContext(Dispatchers.IO) {
+                    val permits = Semaphore(PHOTO_PARALLEL_REQUESTS)
+                    targets.map { (index, heading) ->
+                        async {
+                            permits.withPermit {
+                                val photo = photos[index]
+                                try {
+                                    val url = photo.sdUrl ?: photo.thumbUrl ?: error("no photo address")
+                                    val bitmap = photoLoader.cached(url)
+                                        ?: OfflinePhotos.decode(Http.getBytes(url, USER_AGENT))
+                                        ?: error("not a readable image")
+                                    rideLibrary.saveOfflinePhoto(entry.id, photo.id, OfflinePhotos.forwardView(bitmap, photo, heading))
+                                    saved[photo.id] = heading
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    if (failed.incrementAndGet() <= 3) AppLog.w(TAG, "Offline photo ${photo.id}: ${e.message}")
+                                }
+                                _offline.update { m ->
+                                    val p = m[entry.id] ?: return@update m
+                                    m + (entry.id to p.copy(done = p.done + 1))
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                    rideLibrary.saveOfflineIndex(entry.id, saved)
+                }
+                refreshLibrary()
+                val kept = _library.value.firstOrNull { it.id == entry.id }
+                AppLog.d(
+                    TAG,
+                    "Offline: ${saved.size} of ${targets.size} photos kept (${failed.get()} failed), " +
+                        "${((kept?.offlineBytes ?: 0) / 1_000_000.0).fmt(1)} MB",
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.e(TAG, "Could not keep the photos offline", e)
+                _rides.update { it.copy(error = "Could not keep the photos offline: ${e.message}") }
+            } finally {
+                _offline.update { it - entry.id }
+            }
+        }
+    }
+
+    fun removeOffline(entry: RideLibrary.Entry) = libraryAction("remove offline photos") { it.deleteOffline(entry.id) }
+
+    /** A ride's photos: the offline copies when kept, else the online ones. */
+    private fun photosFor(entryId: String): List<StreetImage>? {
+        val online = rideLibrary.photos(entryId) ?: return null
+        return rideLibrary.offlinePhotos(entryId, online) ?: online
     }
 
     /** "Ride this" in the preview: a search result is built into a ride, a library ride opened. */
@@ -1207,6 +1299,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
         private const val PHOTO_PARALLEL_REQUESTS = 3
         private const val PHOTO_SEARCH_LIMIT = 1000
+        private const val OFFLINE_SPACING_M = 20.0
         private const val PREVIEW_FRAME_SPACING_M = 30.0
         private const val KEY_RIDES_RADIUS_KM = "ridesRadiusKm"
         private const val KEY_ROAD_FILTER = "roadFilter"

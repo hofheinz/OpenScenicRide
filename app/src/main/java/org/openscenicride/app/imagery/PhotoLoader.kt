@@ -59,7 +59,10 @@ class PhotoLoader(context: Context, private val userAgent: String) {
     private fun fetch(url: String): Bitmap? {
         val file = File(dir, keyOf(url))
         val bytes = try {
-            if (file.exists()) {
+            if (url.startsWith("file:")) {
+                // A photo kept offline with a favourite.
+                File(java.net.URI(url)).readBytes()
+            } else if (file.exists()) {
                 file.setLastModified(System.currentTimeMillis())
                 file.readBytes()
             } else {
@@ -88,7 +91,7 @@ class PhotoLoader(context: Context, private val userAgent: String) {
         val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
         if (bitmap == null) {
             AppLog.w(TAG, "Could not decode $url (${bytes.size} bytes)")
-            file.delete()
+            if (!url.startsWith("file:")) file.delete()
             return null
         }
         memory.put(url, bitmap)

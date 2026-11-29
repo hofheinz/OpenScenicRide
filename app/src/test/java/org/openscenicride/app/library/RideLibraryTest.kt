@@ -122,4 +122,28 @@ class RideLibraryTest {
         assertTrue(frames.all { it.distanceM < 520.0 })
         assertEquals(0.0, frames.first().headingDeg, 1.0)
     }
+
+    @Test
+    fun offlinePhotosReplaceOnlinePhotosWhenKept() {
+        val (lib, dir) = newLibrary()
+        val photos = List(4) { photo(it) }
+        val e = lib.record(gpx(1), photos, details(1), now = 1)
+        assertNull(lib.offlinePhotos(e.id, photos))
+        // Two of four kept; the index is written last.
+        lib.saveOfflinePhoto(e.id, "p0", byteArrayOf(1, 2, 3))
+        lib.saveOfflinePhoto(e.id, "p2", byteArrayOf(4, 5))
+        assertNull(lib.offlinePhotos(e.id, photos)) // no index yet: a half-finished save counts as none
+        lib.saveOfflineIndex(e.id, mapOf("p0" to 10.0, "p2" to 95.5))
+        val offline = lib.offlinePhotos(e.id, photos)!!
+        assertEquals(listOf("p0", "p2"), offline.map { it.id })
+        assertTrue(offline.all { it.sdUrl!!.startsWith("file:") && !it.isPanorama })
+        assertEquals(95.5, offline[1].azimuthDeg!!, 0.0)
+        val entry = lib.list().single()
+        assertEquals(2, entry.offlineCount)
+        assertEquals(5L, entry.offlineBytes)
+        lib.deleteOffline(e.id)
+        assertNull(lib.offlinePhotos(e.id, photos))
+        assertEquals(0, lib.list().single().offlineCount)
+        dir.deleteRecursively()
+    }
 }

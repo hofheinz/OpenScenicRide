@@ -321,7 +321,8 @@ private fun RideList(
     val totalMb = entries.sumOf { it.sizeBytes } / 1_000_000.0
     Text(
         if (favoritesView) {
-            "Rides you marked with a star. They stay until you remove them."
+            "Rides you marked with a star. They stay until you remove them, and can keep their photos " +
+                "on the phone to ride without a connection."
         } else {
             "Every route you opened or built, most recent first. The last " +
                 "${RideLibrary.DEFAULT_MAX_HISTORY} are kept, plus all favourites."
@@ -347,11 +348,16 @@ private fun RideList(
         OutlinedButton(onClick = vm::clearHistory) { Text("Clear history (keeps favourites)") }
     }
     val busy = rides.building != null
+    val offline by vm.offline.collectAsStateWithLifecycle()
     for (entry in entries) {
         RideCard(
             entry = entry,
             building = rides.building == entry.id,
             enabled = !busy,
+            offlineProgress = offline[entry.id],
+            offlineEstimateMb = vm.offlineEstimateBytes(entry) / 1_000_000.0,
+            onKeepOffline = { vm.keepOffline(entry) },
+            onRemoveOffline = { vm.removeOffline(entry) },
             onPreview = { vm.previewFromLibrary(entry) },
             onRide = { vm.rideFromLibrary(entry) },
             onFavorite = { vm.setFavorite(entry, !entry.favorite) },
@@ -365,6 +371,10 @@ private fun RideCard(
     entry: RideLibrary.Entry,
     building: Boolean,
     enabled: Boolean,
+    offlineProgress: MainViewModel.OfflineProgress?,
+    offlineEstimateMb: Double,
+    onKeepOffline: () -> Unit,
+    onRemoveOffline: () -> Unit,
     onPreview: () -> Unit,
     onRide: () -> Unit,
     onFavorite: () -> Unit,
@@ -394,7 +404,44 @@ private fun RideCard(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedButton(onClick = onPreview, enabled = enabled) { Text("Preview") }
             Button(onClick = onRide, enabled = enabled) { Text(if (building) "Opening…" else "Ride") }
-            TextButton(onClick = onDelete, enabled = enabled) { Text("Remove") }
+            TextButton(onClick = onDelete, enabled = enabled && offlineProgress == null) { Text("Remove") }
+        }
+        // Favourites can keep their photos on the phone, to ride without a connection.
+        if (entry.favorite && entry.photoCount > 0) {
+            when {
+                offlineProgress != null -> {
+                    Text(
+                        if (offlineProgress.total == 0) {
+                            "Preparing offline photos…"
+                        } else {
+                            "Keeping photos offline… ${offlineProgress.done} of ${offlineProgress.total}"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                    if (offlineProgress.total > 0) {
+                        LinearProgressIndicator(
+                            progress = { offlineProgress.done.toFloat() / offlineProgress.total },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                }
+                entry.offlineCount > 0 -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Photos kept offline: ${entry.offlineCount}, " +
+                            String.format("%.1f MB", entry.offlineBytes / 1_000_000.0),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onRemoveOffline) { Text("Remove") }
+                }
+                else -> OutlinedButton(onClick = onKeepOffline, enabled = enabled) {
+                    Text("Keep photos offline (≈ ${String.format("%.0f", offlineEstimateMb.coerceAtLeast(1.0))} MB)", maxLines = 1)
+                }
+            }
         }
     }
 }
