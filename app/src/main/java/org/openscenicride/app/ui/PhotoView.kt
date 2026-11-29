@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import org.openscenicride.app.imagery.PanoramaCrop
 import org.openscenicride.app.imagery.PhotoLoader
 import org.openscenicride.app.imagery.StreetImage
+import org.openscenicride.app.imagery.photoUrls
 import kotlin.math.roundToInt
 
 /** Horizontal field of view used when a 360° panorama is turned into a forward view. */
@@ -59,8 +60,7 @@ fun StreetPhoto(
     val zoom = remember { Animatable(0f) }
     val zoomTarget = shown?.let { zoomFraction?.invoke(it.photo) } ?: 0f
     LaunchedEffect(photo.id) {
-        val url = photo.sdUrl ?: photo.thumbUrl
-        val bitmap = url?.let { loader.load(it) }
+        val bitmap = loader.loadFirst(photo.photoUrls())
         if (bitmap != null) {
             // The outgoing photo keeps its zoom while it fades; the new one starts where it should.
             shown?.frozenZoom = zoom.value

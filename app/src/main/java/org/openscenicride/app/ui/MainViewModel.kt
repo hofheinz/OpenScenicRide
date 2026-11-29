@@ -37,6 +37,7 @@ import org.openscenicride.app.imagery.PhotoLoader
 import org.openscenicride.app.imagery.RideFrames
 import org.openscenicride.app.imagery.Sequences
 import org.openscenicride.app.imagery.StreetImage
+import org.openscenicride.app.imagery.photoUrls
 import org.openscenicride.app.library.OfflinePhotos
 import org.openscenicride.app.library.RideLibrary
 import org.openscenicride.app.ride.RideService
@@ -725,6 +726,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         previewJob = viewModelScope.launch {
             try {
                 val ordered = loadSequence(summary)
+                checkPhotosArrive(summary, ordered)
                 val run = Sequences.longestRun(ordered)
                 val frames = withContext(Dispatchers.Default) { Sequences.frames(run, spacingM = PREVIEW_FRAME_SPACING_M) }
                 val path = Sequences.ridePath(ordered)
@@ -770,6 +772,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     private suspend fun buildSequenceRide(summary: Sequences.Summary): BuiltRide {
         val ordered = loadSequence(summary)
+        checkPhotosArrive(summary, ordered)
         val path = Sequences.ridePath(ordered)
         if (path.size < 2) error("This sequence has too few photos in a row to ride along")
 
@@ -863,6 +866,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 _rides.update { it.copy(building = null, step = null, error = "Could not save this ride: ${e.message}") }
             }
         }
+    }
+
+    /**
+     * KartaView's photo storage fails for parts of its collection (its issues #398, #399, #406):
+     * try a few photos spread over the stretch; if none loads, say so instead of showing a
+     * preview or building a ride without photos.
+     */
+    private suspend fun checkPhotosArrive(summary: Sequences.Summary, ordered: List<StreetImage>) {
+        if (summary.source != KartaViewProvider.NAME) return
+        val run = Sequences.longestRun(ordered).ifEmpty { ordered }
+        val probes = listOf(0, run.size / 2, run.size - 1).distinct().mapNotNull { run.getOrNull(it) }
+        for (p in probes) if (photoLoader.loadFirst(p.photoUrls()) != null) return
+        val why = probes.firstOrNull()?.photoUrls()?.firstNotNullOfOrNull { photoLoader.errorFor(it) } ?: "no answer"
+        AppLog.w(TAG, "KartaView sequence ${summary.id}: none of ${probes.size} test photos loaded ($why)")
+        error(
+            "KartaView did not deliver the photos of this sequence ($why). Its photo storage has been failing " +
+                "for parts of its collection since 2025; the app cannot fix that. Try another sequence, or Panoramax.",
+        )
     }
 
     /** The library entry made from this sequence, if it was ridden or saved before. */
@@ -1045,10 +1066,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             permits.withPermit {
                                 val photo = photos[index]
                                 try {
-                                    val url = photo.sdUrl ?: photo.thumbUrl ?: error("no photo address")
-                                    val bitmap = photoLoader.cached(url)
-                                        ?: OfflinePhotos.decode(Http.getBytes(url, USER_AGENT))
-                                        ?: error("not a readable image")
+                                    val urls = photo.photoUrls().ifEmpty { error("no photo address") }
+                                    val bitmap = urls.firstNotNullOfOrNull { photoLoader.cached(it) }
+                                        ?: urls.firstNotNullOfOrNull { url ->
+                                            runCatching { OfflinePhotos.decode(Http.getBytes(url, USER_AGENT)) }.getOrNull()
+                                        }
+                                        ?: error("none of its addresses delivered an image")
                                     rideLibrary.saveOfflinePhoto(entry.id, photo.id, OfflinePhotos.forwardView(bitmap, photo, heading))
                                     saved[photo.id] = heading
                                 } catch (e: CancellationException) {

@@ -43,6 +43,17 @@ class PhotoLoader(context: Context, private val userAgent: String) {
     /** The photo if it is already decoded, without waiting. */
     fun cached(url: String): Bitmap? = memory.get(url)
 
+    private val errors = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** Why the last attempt to load [url] failed, if it did ("storage7.openstreetcam.org answered HTTP 502"). */
+    fun errorFor(url: String): String? = errors[url]
+
+    /** The first of [urls] that loads (alternative addresses of one photo), or null. */
+    suspend fun loadFirst(urls: List<String>): Bitmap? {
+        for (url in urls) load(url)?.let { return it }
+        return null
+    }
+
     /** The photo, from memory, disk or the network; null if it cannot be loaded. */
     suspend fun load(url: String): Bitmap? {
         memory.get(url)?.let { return it }
@@ -81,6 +92,7 @@ class PhotoLoader(context: Context, private val userAgent: String) {
                 }
             }
         } catch (e: Exception) {
+            errors[url] = e.message ?: e::class.java.simpleName
             if (failuresLogged.incrementAndGet() <= MAX_FAILURES_LOGGED) {
                 AppLog.w(TAG, "Could not load $url: ${e.message ?: e::class.java.simpleName}")
             }
@@ -90,10 +102,12 @@ class PhotoLoader(context: Context, private val userAgent: String) {
         val options = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }
         val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
         if (bitmap == null) {
-            AppLog.w(TAG, "Could not decode $url (${bytes.size} bytes)")
+            errors[url] = "not an image (${bytes.size} bytes${String(bytes, 0, minOf(bytes.size, 60)).let { t -> if (t.all { it.code in 9..126 }) ": " + t.trim() else "" }})"
+            AppLog.w(TAG, "Could not decode $url (${errors[url]})")
             if (!url.startsWith("file:")) file.delete()
             return null
         }
+        errors.remove(url)
         memory.put(url, bitmap)
         return bitmap
     }

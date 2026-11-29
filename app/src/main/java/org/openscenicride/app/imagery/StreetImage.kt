@@ -34,6 +34,17 @@ data class GeoBox(val west: Double, val south: Double, val east: Double, val nor
  * A source of street-level photos. Kept small so more sources (Mapillary, a local folder, …)
  * can be added later without touching the rest of the app.
  */
+/**
+ * Addresses to try for a photo, best first: the normal size; for KartaView, whose storage
+ * fails for parts of its collection, also the website's redirect and the large thumbnail;
+ * then the thumbnail.
+ */
+fun StreetImage.photoUrls(): List<String> = buildList {
+    sdUrl?.let { add(it) }
+    if (source == KartaViewProvider.NAME) sdUrl?.let { addAll(KartaViewProvider.alternatives(it)) }
+    thumbUrl?.let { add(it) }
+}.distinct()
+
 interface ImageryProvider {
     val name: String
 

@@ -95,6 +95,20 @@ class KartaViewProvider(
             ("https://kartaview.org/" + path.trimStart('/'))
                 .replace(Regex("^https://kartaview\\.org/storage(\\d+)/"), "https://storage$1.openstreetcam.org/")
 
+        /**
+         * Other addresses of a KartaView photo, for when its storage server fails (KartaView
+         * issues openstreetcam.org#398, #399, #406): the website's redirect to the same file, and
+         * the large thumbnail ("lth") instead of the full photo ("proc").
+         */
+        fun alternatives(url: String): List<String> {
+            val m = Regex("^https://storage(\\d+)\\.openstreetcam\\.org/(.+)$").find(url) ?: return emptyList()
+            val (n, path) = m.destructured
+            return listOfNotNull(
+                "https://kartaview.org/storage$n/$path",
+                if ("/proc/" in path) "https://storage$n.openstreetcam.org/" + path.replace("/proc/", "/lth/") else null,
+            )
+        }
+
         /** "2017-09-24 23:58:07" (no time zone) becomes ISO "2017-09-24T23:58:07". */
         private fun isoDate(s: String?): String? = s?.trim()?.takeIf { it.isNotEmpty() }?.replaceFirst(' ', 'T')
 

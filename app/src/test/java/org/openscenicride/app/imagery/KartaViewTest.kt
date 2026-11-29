@@ -71,4 +71,21 @@ class KartaViewTest {
         val panoramax = flat.copy(source = PanoramaxProvider.NAME)
         assertFalse(PanoramaCrop.isPanorama(panoramax, 4000, 2000))
     }
+
+    @Test
+    fun kartaViewPhotosHaveFallbackAddresses() {
+        val p = KartaViewProvider.parseNearby(answer)[0].copy(sdUrl = "https://storage7.openstreetcam.org/files/photo/2018/2/6/proc/1124191_5161a_1.jpg")
+        assertEquals(
+            listOf(
+                "https://storage7.openstreetcam.org/files/photo/2018/2/6/proc/1124191_5161a_1.jpg",
+                "https://kartaview.org/storage7/files/photo/2018/2/6/proc/1124191_5161a_1.jpg",
+                "https://storage7.openstreetcam.org/files/photo/2018/2/6/lth/1124191_5161a_1.jpg",
+                "https://storage6.openstreetcam.org/files/photo/th/foo1.jpg",
+            ),
+            p.photoUrls(),
+        )
+        // Panoramax photos: the normal size, then the thumbnail.
+        val q = p.copy(source = PanoramaxProvider.NAME, sdUrl = "https://x/sd.jpg", thumbUrl = "https://x/thumb.jpg")
+        assertEquals(listOf("https://x/sd.jpg", "https://x/thumb.jpg"), q.photoUrls())
+    }
 }

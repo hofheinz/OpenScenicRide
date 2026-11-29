@@ -27,7 +27,9 @@ OK except "Longest first" still not sorting by the shown length. Build 12 fixes 
 riding in the background (section 5h) and smoother photo/map gaps. Build 13 adds offline
 photos for favourites (section 5i). Both tested OK. Build 14 adds KartaView as a second
 photo source (section 5j); its searches failed with HTTP 404 (KartaView moved its API).
-Build 15 uses the new address; pending test.
+Build 15 uses the new address: the search works, but KartaView photos do not load (KartaView's
+storage problem). Build 16 tries every address form of a KartaView photo, checks that a
+KartaView sequence's photos arrive before previewing or riding it, and reports the cause.
 
 ## 1. Goal
 
@@ -447,6 +449,15 @@ the way, from one camera, in one light. It complements planned routes; it does n
   addresses are unchanged; iD issue 10927 found that the `lth` thumbnails often 404 while the
   full photos (`name`, which the app uses) load. KartaView's service has been unreliable in
   2025–2026 (several community reports), so it stays a second source.
+- Photos (build 16): KartaView's photo storage fails for parts of its collection (KartaView
+  issues #398 missing "lth" files, #399 broken storage redirects, #406 "502 Bad Gateway" /
+  "BlobNotFound" for photos the website shows; all open, unanswered in Nov 2026). The app
+  tries, per photo (`StreetImage.photoUrls`): `storageN.openstreetcam.org/…/proc/…`, the
+  website redirect `kartaview.org/storageN/…`, the large thumbnail `…/lth/…`, then `th_name`.
+  `PhotoLoader` remembers the error per address (`errorFor`). Before a KartaView sequence is
+  previewed or built, three photos spread over it are tried (`checkPhotosArrive`); if none
+  loads, a clear error names KartaView's storage and the server's answer. If KartaView stays
+  broken, the "Photos from" default could become Panoramax only.
 - 360°: KartaView does not flag panoramas; an image from there exactly 2:1 is treated as one
   (`PanoramaCrop.isPanorama`).
 - Where it is used: the ride search ("Photos from": Both / Panoramax / KartaView, remembered;
@@ -457,10 +468,17 @@ the way, from one camera, in one light. It complements planned routes; it does n
 - `ImageryProvider` now includes `sequence(id, limit, box)`; `imagery/PhotoSources.kt` maps
   service names to providers; `MainViewModel.searchAll` searches several services over many
   boxes with per-service failure counts.
-- Another keyless source seen in iD: Mapilio (`modules/services/mapilio.js`): photo points from
-  vector tiles (`geo.mapilio.com` WMTS, Mapbox Vector Tile format) and
-  `https://end.mapilio.com/api/sequence-detail?sequence_uuid=…`. Would need a small MVT
-  decoder; not done.
+- Mapilio, examined and NOT used (Nov 2026; the owner asked for it only if its API is open):
+  photos are CC BY-SA and its terms explicitly allow OSM use, but the backend is proprietary,
+  its terms (mapilio.com/terms, 2023-07-07) allow access only "through the currently available,
+  published interfaces" and forbid unapproved data extraction, and they forbid use "in
+  connection with real-time navigation or route guidance … synchronized to the position of a
+  sensor-enabled device". The endpoints iD uses (`geo.mapilio.com` WMTS vector tiles at
+  z ≥ 14, layer `mapilio:map_points` with `id`, `sequence_uuid`, `heading`, `capture_time`,
+  `resolution`; `end.mapilio.com/api/sequence-detail?sequence_uuid=…` giving `filename`,
+  `uploaded_hash`; photos at `cdn.mapilio.com/im/<hash>/<file>/<1080|2080>`) come from
+  Mapilio's own iD integration, not a published API; docs.mapilio.com refused automated
+  requests. Implement only with Mapilio's written permission.
 
 ## 6. Code map
 
@@ -583,7 +601,10 @@ use. Before distributing the app publicly, create a private key, store it as a G
 secret, and change `app/build.gradle.kts` to read it from there. Changing the key means
 uninstalling the old app once.
 
-## 10. Test checklist (v0.3, build 15: KartaView at its new address)
+## 10. Test checklist (v0.3, builds 15 and 16: KartaView)
+
+0. Build 16: preview a KartaView sequence. Either photos show, or a message says KartaView did
+   not deliver them, with the server's answer; send the log either way.
 
 1. Rides → Find, "Photos from: Both": cards say "Panoramax" or "KartaView". Try "KartaView"
    alone near Haiger and near a city you know has KartaView photos.
