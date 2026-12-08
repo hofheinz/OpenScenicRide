@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -40,7 +41,9 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.openscenicride.app.Features
 import org.openscenicride.app.imagery.PhotoSources
+import org.openscenicride.app.route.BRouter
 import org.openscenicride.app.route.Climb
 import org.openscenicride.app.scene.TerrainTiles
 import org.openscenicride.app.imagery.Sequences
@@ -49,17 +52,25 @@ import java.text.DateFormat
 import java.util.Date
 import kotlin.math.roundToInt
 
-private enum class RidesView(val title: String) { FIND("Find"), CLIMBS("Climbs"), FAVORITES("Favourites"), HISTORY("History") }
+private enum class RidesView(val title: String) {
+    PLAN("Plan"), FIND("Photos"), CLIMBS("Climbs"), FAVORITES("Favourites"), HISTORY("History");
+
+    companion object {
+        /** The views offered: the photo search only while street photos are switched on. */
+        val shown: List<RidesView> get() = entries.filter { it != FIND || Features.STREET_PHOTOS }
+    }
+}
 
 /**
- * "Photo rides": find stretches photographed for Panoramax or KartaView near a place and ride
- * along one; or pick a ride from the favourites or the history.
+ * Rides: plan a route on the map, ride a famous climb, or pick a ride from the favourites or
+ * the history. (With street photos switched on: also find stretches photographed for
+ * Panoramax or KartaView near a place and ride along one.)
  */
 @Composable
 fun RidesScreen(vm: MainViewModel) {
     val rides by vm.rides.collectAsStateWithLifecycle()
     val library by vm.library.collectAsStateWithLifecycle()
-    var view by rememberSaveable { mutableStateOf(RidesView.FIND) }
+    var view by rememberSaveable { mutableStateOf(RidesView.PLAN) }
 
     // Back closes the preview first (registered after the app's own handler, so it comes first).
     BackHandler(enabled = rides.preview != null) { vm.closePreview() }
@@ -79,6 +90,37 @@ fun RidesScreen(vm: MainViewModel) {
         return
     }
 
+    val viewButtons: @Composable () -> Unit = {
+        // One line, scrolling sideways when the screen is too narrow for all of them.
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+            RidesView.shown.forEach { v ->
+                val count = when (v) {
+                    RidesView.PLAN, RidesView.FIND, RidesView.CLIMBS -> null
+                    RidesView.FAVORITES -> library.count { it.favorite }
+                    RidesView.HISTORY -> library.size
+                }
+                val label = v.title + (count?.let { " ($it)" } ?: "")
+                if (v == view) {
+                    Button(onClick = { view = v }) { Text(label, maxLines = 1) }
+                } else {
+                    OutlinedButton(onClick = { view = v }) { Text(label, maxLines = 1) }
+                }
+            }
+        }
+    }
+
+    // The planning map must not sit in a scrolling column (it would fight over the drags).
+    if (view == RidesView.PLAN || (view == RidesView.FIND && !Features.STREET_PHOTOS)) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            viewButtons()
+            PlanRoute(vm)
+        }
+        return
+    }
+
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -87,23 +129,9 @@ fun RidesScreen(vm: MainViewModel) {
             modifier = Modifier.widthIn(max = MAX_CONTENT_WIDTH),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // One line, scrolling sideways when the screen is too narrow for all four.
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                RidesView.entries.forEach { v ->
-                    val count = when (v) {
-                        RidesView.FIND, RidesView.CLIMBS -> null
-                        RidesView.FAVORITES -> library.count { it.favorite }
-                        RidesView.HISTORY -> library.size
-                    }
-                    val label = v.title + (count?.let { " ($it)" } ?: "")
-                    if (v == view) {
-                        Button(onClick = { view = v }) { Text(label, maxLines = 1) }
-                    } else {
-                        OutlinedButton(onClick = { view = v }) { Text(label, maxLines = 1) }
-                    }
-                }
-            }
+            viewButtons()
             when (view) {
+                RidesView.PLAN -> Unit
                 RidesView.FIND -> FindRides(vm, rides, library)
                 RidesView.CLIMBS -> ClimbList(vm, rides)
                 RidesView.FAVORITES -> RideList(vm, library.filter { it.favorite }, rides, favoritesView = true)
@@ -416,8 +444,8 @@ private fun RideCard(
                 "${(d.lengthM / 1000).format(1)} km",
                 "${d.ascentM.roundToInt()} m up",
                 travel?.let { travelText(it, d.typicalSpeedKmh) },
-                if (entry.photoCount > 0) "${entry.photoCount} photos" else "no photos",
-                d.capturedOn?.let { "photos from $it" },
+                if (!Features.STREET_PHOTOS) null else if (entry.photoCount > 0) "${entry.photoCount} photos" else "no photos",
+                d.capturedOn?.takeIf { Features.STREET_PHOTOS }?.let { "photos from $it" },
                 "used ${DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(entry.lastUsedAt))}",
                 String.format("%.1f MB", entry.sizeBytes / 1_000_000.0),
             ).joinToString(" · "),
@@ -430,7 +458,7 @@ private fun RideCard(
             TextButton(onClick = onDelete, enabled = enabled && offlineProgress == null) { Text("Remove") }
         }
         // Favourites can keep their photos on the phone, to ride without a connection.
-        if (entry.favorite && entry.photoCount > 0) {
+        if (Features.STREET_PHOTOS && entry.favorite && entry.photoCount > 0) {
             when {
                 offlineProgress != null -> {
                     Text(
@@ -713,3 +741,63 @@ private fun shownLengthM(detail: MainViewModel.SequenceDetail?, sequence: Sequen
 }
 private const val PREFETCH_AHEAD = 4
 private const val SLIDE_MS = 1200L
+
+/**
+ * Plan a route on the map: tap the start, then the finish; each further tap goes on from the
+ * finish. BRouter finds the road (OpenStreetMap), and the ride shows it as a landscape.
+ */
+@Composable
+private fun ColumnScope.PlanRoute(vm: MainViewModel) {
+    val plan by vm.plan.collectAsStateWithLifecycle()
+    val colors = MaterialTheme.colorScheme
+    var query by rememberSaveable { mutableStateOf("") }
+    val startAt = remember { vm.planStartView() }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            label = { Text("Go to a place") },
+            singleLine = true,
+            modifier = Modifier.weight(1f),
+        )
+        Button(onClick = { vm.planSearch(query) }, enabled = query.isNotBlank() && !plan.searching) {
+            Text(if (plan.searching) "…" else "Go")
+        }
+    }
+    ChoiceRow("Roads for", BRouter.Profile.entries.toList(), plan.profile, { it.title }, vm::planProfile)
+    RouteMap(
+        path = plan.path,
+        position = null,
+        modifier = Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(16.dp)),
+        interactive = true,
+        points = plan.points,
+        onTap = { lat, lon -> vm.planAddPoint(lat, lon) },
+        focus = plan.focus,
+        focusCount = plan.focusCount,
+        startAt = startAt,
+        fitPath = false,
+    )
+    val hint = when {
+        plan.routing -> "Finding the road…"
+        plan.points.isEmpty() -> "Tap the map where the ride starts."
+        plan.points.size == 1 -> "Now tap where it ends."
+        plan.lengthM != null -> "${((plan.lengthM ?: 0.0) / 1000).format(1)} km · ${plan.ascentM?.roundToInt() ?: 0} m up. " +
+            "Tap again to go on from the finish."
+        else -> null
+    }
+    hint?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+    plan.error?.let { Notice(it, isError = true) }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Button(onClick = vm::ridePlan, enabled = plan.lengthM != null && !plan.routing && !plan.opening) {
+            Text(if (plan.opening) "Opening…" else "Ride this route", maxLines = 1)
+        }
+        OutlinedButton(onClick = vm::planUndo, enabled = plan.points.isNotEmpty()) { Text("Undo", maxLines = 1) }
+        TextButton(onClick = vm::planClear, enabled = plan.points.isNotEmpty()) { Text("Clear", maxLines = 1) }
+    }
+    Text(
+        "Roads © OpenStreetMap contributors (ODbL), routed by BRouter; up to about 100 km per route.",
+        style = MaterialTheme.typography.bodySmall,
+        color = colors.onSurfaceVariant,
+        maxLines = 2,
+    )
+}

@@ -6,7 +6,9 @@ in Claude Code (cloud sessions with the Android SDK, a real Gradle build and pus
 `main`; section 11); before that it happened in Claude chats. The repository is public at
 <https://github.com/hofheinz/OpenScenicRide>.
 
-Last updated: 8 December 2026 (after build 19). Nineteen builds have shipped, all green on CI.
+Last updated: 8 December 2026 (build 21). Build 21 switches the street photos off and adds route
+planning on the map, ridden as a landscape (section 5m); the owner reported builds 17–20 working
+apart from some black renderings. Nineteen builds have shipped, all green on CI.
 Builds 1–16 are tested on the bike: the bike link, routes with grade-driven resistance and
 reconnecting (v0.1, v0.2; section 4), Panoramax photo rides with preview, maps, ride view,
 library, riding in the background and offline favourites (v0.3; sections 5b–5i) all work.
@@ -532,11 +534,63 @@ the way, from one camera, in one light. It complements planned routes; it does n
   reads ~30 m high in BRouter's elevation data). Which variant of a road BRouter picks (e.g.
   Gotthard's old Tremola or the new road) was not checked on a map.
 
+## 5m. Planned routes, landscape first; street photos off (build 21)
+
+- The owner, 8 December 2026: the street photos (Panoramax, KartaView) have too few good
+  pictures; the rendered landscape of the climbs is what works. So the landscape becomes the
+  main view, and routes can be planned anywhere.
+- Street photos are switched off, not removed: `Features.STREET_PHOTOS = false` hides the photo
+  search ("Photos" view), the coverage check in the route panel, offline photos for favourites,
+  photo counts on ride cards, and the Photos/Landscape switch in the ride view (always the
+  landscape; no photo prefetching). All photo code stays and returns with the switch.
+- Rides → **Plan** (the first view): an interactive map (OpenFreeMap). Tap the start, then the
+  finish; each further tap goes on from the finish (stops: start green, between yellow, finish
+  red; at most 25). "Go to a place" centres the map (Open-Meteo place search). "Roads for":
+  Road bike (`fastbike`), Quiet roads (`safety`), Touring (`trekking`). After 1.2 s without a
+  new tap BRouter is asked for the road through all points (`route/BRouter.kt`, one request);
+  the panel shows km and metres up. "Ride this route" keeps it in the library (source
+  "planned", name "Planned route, near <place>, <km> km") and opens it like a climb.
+- brouter.de as seen 8 December 2026 (curl): ~100 km routes answer in ~2 s; ~160 km fail with
+  HTTP 400 "operation killed by thread-priority-watchdog after 2 seconds"; a point at sea gives
+  HTTP 400 "datafile W30_N40.rd5 not found"; after about ten quick requests it answered HTTP 403
+  "Please, retry later!". `BRouter.explain` turns these into plain advice; `Http` now keeps the
+  start of an error answer's text (`HttpStatusException.body`) and logs it.
+- Black renderings (owner, after build 20: "some renderings are all-black or mostly black").
+  Not reproduced: the same scene and renderer drawn on the JVM (`LandscapePreview`, below) give
+  correct pictures for all seven climbs and Haiger–Herborn, so the cause is on the device.
+  Changes, each harmless if it was not the cause: (1) the paint for `drawVertices` is white
+  instead of the default black, in case Skia multiplies vertex colours by the paint colour
+  when there is no shader (not confirmed: the Skia sources could not be reached; a Robolectric
+  native-graphics test could not be downloaded, Maven Central answered 429); (2) an exception
+  in a frame used to end the drawing loop for good and leave the black background showing; now
+  it is logged (first three) and the next frame is tried; (3) no `drawVertices` call with zero
+  vertices; (4) about every 5 s a frame is sampled, and one that is over 60 % black is logged
+  ("Frame n: x % black", with triangles, size, position, camera and world) at most once a
+  minute. The Moon's sky is near-black by design. Unverified until the owner sends a log.
+- Landscape preview without a device: `app/src/test/.../scene/LandscapePreview.kt` (skipped
+  unless `OSR_PREVIEW_DIR` is set) loads the climbs from BRouter (or `OSR_PREVIEW_GPX`, a GPX
+  path), the terrain from Terrain Tiles, runs `Landscape` and `Renderer`, and writes PNGs with
+  `PixelImage` (scan-line fill, PNG reader/writer; the unit-test classpath has no `java.awt`).
+  `OSR_PREVIEW_DIR=/tmp/p ./gradlew testReleaseUnitTest --tests '*LandscapePreview*'`.
+- Seen in the previews: mountains look good; lowland routes (Haiger–Herborn) are plain green
+  hills with random trees, no towns, fields, forests or rivers. Long routes get coarse terrain
+  (the grid is at most 220 × 220 points over the route's box: ~70 m for a 15 km box, ~450 m for
+  100 km).
+- Data checked for the next steps: OpenFreeMap's vector tiles (OpenMapTiles schema, no key; the
+  app's map already uses them) carry `landcover` (wood/forest, grass/meadow/grassland/scrub,
+  farmland, rock/bare_rock/scree), `landuse` (residential, industrial, …), `water` (lake,
+  river, pond), `waterway` (river, stream), `building` (z14), `transportation` (all roads and
+  paths) and `mountain_peak`; seen at z13/z14 around Alpe d'Huez, Stelvio, Ventoux and Haiger.
+  OpenFreeMap refuses Python's default User-Agent (HTTP 403); curl and the app's own agent work.
+  Satellite imagery: not checked yet (the terms pages of EOX Sentinel-2 cloudless, Esri,
+  swisstopo, IGN and basemap.at could not be reached from the session).
+
 ## 6. Code map
 
 ```
 app/src/main/java/org/openscenicride/app/
   MainActivity.kt              Compose entry point
+  Features.kt                  Feature switches (STREET_PHOTOS off since build 21)
   ble/
     GattClient.kt              Coroutine wrapper around BluetoothGatt (serialised operations)
     BikeScanner.kt             BLE scan, bikes listed first
@@ -571,6 +625,7 @@ app/src/main/java/org/openscenicride/app/
   scene/Renderer.kt            Camera, projection, clipping, culling, haze, sorting (tested)
   scene/TerrainTiles.kt        Terrain tile address and required attribution
   route/Climbs.kt              Famous climbs and their BRouter requests
+  route/BRouter.kt             BRouter addresses (points, profile) and its error texts (tested)
   ui/LandscapeView.kt          Draws the rendered scene ~20 times a second
   route/GpxWriter.kt           Writes the GPX of a photo ride
   util/Json.kt, util/Http.kt   Small JSON reader/writer (unit-tested); HTTPS GET
@@ -648,7 +703,20 @@ use. Before distributing the app publicly, create a private key, store it as a G
 secret, and change `app/build.gradle.kts` to read it from there. Changing the key means
 uninstalling the old app once.
 
-## 10. Test checklist (v0.3, build 18: landscapes and climbs)
+## 10. Test checklist (v0.4, build 21: planned routes, landscape only)
+
+1. Rides opens on **Plan**. "Go to a place" (e.g. Herborn) centres the map.
+2. Tap a start and a finish: after a moment "x km · y m up" and the road on the map; tap a third
+   point: the route goes on from the old finish. Undo and Clear work; the road types change the
+   route.
+3. "Ride this route": the Bike tab shows it; the ride view shows the landscape (no Photos
+   switch). It appears under History as "Planned route, near …".
+4. A very long route (> 100 km) or a point at sea gives a plain error, not a crash.
+5. The black renderings: if they come back, share the log (look for "% black" and "Could not
+   draw a frame") and a screenshot, and say which world was chosen.
+6. No photo features visible: no Photos view, no "Check street photos", no "Keep photos offline".
+
+## 10a. Checklist build 18 (landscapes and climbs)
 
 1. Rides → Climbs → "Ride this climb" (e.g. Alpe d'Huez): the route appears on the Bike tab
    with its length and climbing; a note if BRouter's road differs a lot.

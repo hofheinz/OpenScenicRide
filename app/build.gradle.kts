@@ -21,7 +21,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = ciBuildNumber ?: 1
-        versionName = "0.3.${ciBuildNumber ?: 0}"
+        versionName = "0.4.${ciBuildNumber ?: 0}"
 
         // MapLibre ships native code for every CPU type. Phones and most tablets are ARM;
         // x86_64 covers Chromebooks and emulators. 32-bit x86 is left out.

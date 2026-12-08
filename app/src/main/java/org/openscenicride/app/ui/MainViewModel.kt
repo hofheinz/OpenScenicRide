@@ -48,6 +48,7 @@ import org.openscenicride.app.ride.RideService
 import org.openscenicride.app.ride.Run
 import org.openscenicride.app.ride.RunRecorder
 import org.openscenicride.app.sim.World
+import org.openscenicride.app.route.BRouter
 import org.openscenicride.app.route.Climb
 import org.openscenicride.app.scene.Heightmap
 import org.openscenicride.app.scene.Landscape
@@ -1341,6 +1342,148 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return map
     }
 
+    // ------------------------------------------------------------------------------- planning
+
+    /**
+     * A route planned on the map: tapped points (start, any points in between, finish; latitude,
+     * longitude), the road BRouter found through them, and where the map should look.
+     */
+    data class PlanState(
+        val points: List<Pair<Double, Double>> = emptyList(),
+        val profile: BRouter.Profile = BRouter.Profile.ROAD,
+        val routing: Boolean = false,
+        val path: List<Pair<Double, Double>> = emptyList(),
+        val lengthM: Double? = null,
+        val ascentM: Double? = null,
+        val error: String? = null,
+        /** Where to centre the map (after a place search), with a counter so the same place can be shown again. */
+        val focus: Pair<Double, Double>? = null,
+        val focusCount: Int = 0,
+        val placeName: String? = null,
+        val searching: Boolean = false,
+        val opening: Boolean = false,
+    )
+
+    private val _plan = MutableStateFlow(PlanState())
+    val plan: StateFlow<PlanState> = _plan.asStateFlow()
+    private var planJob: Job? = null
+    private var planGpx: ByteArray? = null
+
+    /** Adds a point at the end: the first is the start, each later one the new finish. */
+    fun planAddPoint(lat: Double, lon: Double) {
+        if (_plan.value.points.size >= MAX_PLAN_POINTS) {
+            _plan.update { it.copy(error = "At most $MAX_PLAN_POINTS points; undo one or start again.") }
+            return
+        }
+        _plan.update { it.copy(points = it.points + (lat to lon), error = null) }
+        replan()
+    }
+
+    fun planUndo() {
+        _plan.update { it.copy(points = it.points.dropLast(1), error = null) }
+        replan()
+    }
+
+    fun planClear() {
+        planJob?.cancel()
+        planGpx = null
+        _plan.update { PlanState(profile = it.profile, focus = it.focus, focusCount = it.focusCount, placeName = it.placeName) }
+    }
+
+    fun planProfile(profile: BRouter.Profile) {
+        if (profile == _plan.value.profile) return
+        _plan.update { it.copy(profile = profile) }
+        replan()
+    }
+
+    /** Centres the planning map on a place found by name (Open-Meteo's place search). */
+    fun planSearch(query: String) {
+        val q = query.trim()
+        if (q.isEmpty()) return
+        _plan.update { it.copy(searching = true, error = null) }
+        viewModelScope.launch {
+            try {
+                val place = withContext(Dispatchers.IO) { OpenMeteo(USER_AGENT).findPlace(q) }
+                AppLog.d(TAG, "Plan: place \"$q\" -> ${place?.let { "${it.name} (${it.detail}) ${it.lat.fmt(4)}, ${it.lon.fmt(4)}" } ?: "nothing"}")
+                _plan.update {
+                    if (place == null) it.copy(searching = false, error = "No place called \"$q\" found.")
+                    else it.copy(searching = false, focus = place.lat to place.lon, focusCount = it.focusCount + 1, placeName = place.name)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.e(TAG, "Plan: place search failed", e)
+                _plan.update { it.copy(searching = false, error = "The place search failed: ${e.message}") }
+            }
+        }
+    }
+
+    /** Asks BRouter for the road through the points, after a short pause so quick taps make one request. */
+    private fun replan() {
+        planJob?.cancel()
+        planGpx = null
+        val state = _plan.value
+        if (state.points.size < 2) {
+            _plan.update { it.copy(routing = false, path = emptyList(), lengthM = null, ascentM = null) }
+            return
+        }
+        _plan.update { it.copy(routing = true, error = null) }
+        planJob = viewModelScope.launch {
+            delay(PLAN_DEBOUNCE_MS)
+            val url = BRouter.url(state.points, state.profile)
+            try {
+                val gpx = withContext(Dispatchers.IO) { Http.get(url, USER_AGENT, "application/gpx+xml") }.toByteArray()
+                val route = withContext(Dispatchers.Default) { Route.fromGpx(gpx, "Planned route") }
+                planGpx = gpx
+                AppLog.d(TAG, "Plan: ${state.points.size} points, ${state.profile.id}: ${(route.lengthM / 1000).fmt(1)} km, +${route.totalAscentM.roundToInt()} m")
+                _plan.update {
+                    it.copy(routing = false, path = route.pathPoints(600), lengthM = route.lengthM, ascentM = route.totalAscentM)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val body = (e as? org.openscenicride.app.util.HttpStatusException)?.body
+                AppLog.e(TAG, "Plan: BRouter failed for $url", e)
+                val why = if (body != null) BRouter.explain(body) else "could not reach BRouter: ${e.message}"
+                _plan.update { it.copy(routing = false, path = emptyList(), lengthM = null, ascentM = null, error = "No route: $why.") }
+            }
+        }
+    }
+
+    /** Rides the planned route: kept in the library like any ride, shown on the Bike tab. */
+    fun ridePlan() {
+        val gpxIn = planGpx ?: return
+        val state = _plan.value
+        if (state.opening) return
+        _plan.update { it.copy(opening = true) }
+        viewModelScope.launch {
+            try {
+                val raw = withContext(Dispatchers.Default) { Route.fromGpx(gpxIn, "Planned route") }
+                val km = (raw.lengthM / 1000).fmt(1)
+                val name = listOfNotNull("Planned route", state.placeName?.let { "near $it" }, "$km km").joinToString(", ")
+                val gpx = GpxWriter.write(
+                    name,
+                    "Planned in OpenScenicRide (${state.profile.title}). Route: BRouter, © OpenStreetMap contributors (ODbL).",
+                    raw.slice(0.0, raw.lengthM),
+                ).toByteArray()
+                installRoute(gpx, name, photos = null, details = { r ->
+                    RideLibrary.Details(name, RideLibrary.SOURCE_PLANNED, r.lengthM, r.totalAscentM, place = state.placeName)
+                })
+                _rideReady.update { it + 1 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.e(TAG, "Plan: could not open the planned route", e)
+                _plan.update { it.copy(error = "Could not open the route: ${e.message}") }
+            } finally {
+                _plan.update { it.copy(opening = false) }
+            }
+        }
+    }
+
+    /** Where the planning map starts: the current route's start, else null (the map's own default). */
+    fun planStartView(): Pair<Double, Double>? = _ride.value.route?.at(0.0)?.let { it.lat to it.lon }
+
     // ------------------------------------------------------------------------------- climbs
 
     /**
@@ -1627,6 +1770,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private const val WIND_UPDATE_MS = 3000L
         private const val MOVING_SPEED_MS = 0.3
         private const val TERRAIN_MARGIN_M = 3000.0
+        private const val MAX_PLAN_POINTS = 25
+        private const val PLAN_DEBOUNCE_MS = 1200L
         private const val TERRAIN_SPACING_M = 70.0
         private const val TERRAIN_MAX_CELLS = 220
         private const val MAX_GPX_BYTES = 30_000_000

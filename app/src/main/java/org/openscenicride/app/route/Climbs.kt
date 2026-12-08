@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package org.openscenicride.app.route
 
-import java.util.Locale
-
 /**
  * Famous climbs to ride as a landscape: the road comes from BRouter (OpenStreetMap data), the
  * terrain from open elevation data. Start and summit are approximate (within a few hundred
@@ -24,13 +22,11 @@ data class Climb(
      * BRouter's route for it as GPX: the "fastbike" profile keeps to roads. The "|" between the
      * points is written %7C: Java's URI parser rejects a bare "|" (build 18 failed on it).
      */
-    fun brouterUrl(base: String = BROUTER_URL): String = String.format(
-        Locale.US, "%s?lonlats=%.5f,%.5f%%7C%.5f,%.5f&profile=fastbike&alternativeidx=0&format=gpx",
-        base, startLon, startLat, summitLon, summitLat,
-    )
+    fun brouterUrl(base: String = BROUTER_URL): String =
+        BRouter.url(listOf(startLat to startLon, summitLat to summitLon), BRouter.Profile.ROAD, base)
 
     companion object {
-        const val BROUTER_URL = "https://brouter.de/brouter"
+        const val BROUTER_URL = BRouter.URL
 
         val ALL = listOf(
             Climb("Alpe d'Huez", "Le Bourg-d'Oisans", "France", 45.0563, 6.0335, 45.0921, 6.0702, 13.8, 1071),

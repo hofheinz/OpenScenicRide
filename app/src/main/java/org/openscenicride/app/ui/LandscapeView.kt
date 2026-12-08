@@ -24,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import org.openscenicride.app.log.AppLog
 import org.openscenicride.app.scene.Landscape
 import org.openscenicride.app.scene.Marker
 import org.openscenicride.app.scene.Renderer
@@ -51,7 +52,12 @@ fun LandscapeView(vm: MainViewModel, scene: Landscape, modifier: Modifier = Modi
             val sky = Paint().apply {
                 shader = LinearGradient(0f, 0f, 0f, rh * 0.55f, scene.palette.skyTop, scene.palette.skyHorizon, Shader.TileMode.CLAMP)
             }
-            val paint = Paint().apply { isAntiAlias = false }
+            // White: where Skia multiplies the vertex colours by the paint's colour (no shader),
+            // the default black paint would draw every triangle black.
+            val paint = Paint().apply { isAntiAlias = false; color = android.graphics.Color.WHITE }
+            var frames = 0L
+            var failures = 0
+            var lastDarkLog = 0L
             var hx = 0f
             var hy = 1f
             var first = true
@@ -61,7 +67,7 @@ fun LandscapeView(vm: MainViewModel, scene: Landscape, modifier: Modifier = Modi
                 val progress = vm.ride.value.progressM.coerceIn(0.0, route.lengthM)
                 val ghost = vm.ghost.value
                 val bmp = bitmaps[which]
-                withContext(Dispatchers.Default) {
+                val drawn = try { withContext(Dispatchers.Default) {
                     // Heading over ±60 m of road, eased so hairpins swing the camera smoothly.
                     val a = route.at(progress - 60); val b = route.at(progress + 60)
                     var nx = scene.x(b.lon) - scene.x(a.lon); var ny = scene.y(b.lat) - scene.y(a.lat)
@@ -87,12 +93,36 @@ fun LandscapeView(vm: MainViewModel, scene: Landscape, modifier: Modifier = Modi
                     val canvas = Canvas(bmp)
                     canvas.drawRect(0f, 0f, rw.toFloat(), rh.toFloat(), sky)
                     // vertexCount counts floats (x and y): two per vertex.
-                    canvas.drawVertices(
-                        Canvas.VertexMode.TRIANGLES, renderer.vertexCount * 2, renderer.xy, 0,
-                        null, 0, renderer.rgba, 0, null, 0, 0, paint,
-                    )
+                    if (renderer.vertexCount > 0) {
+                        canvas.drawVertices(
+                            Canvas.VertexMode.TRIANGLES, renderer.vertexCount * 2, renderer.xy, 0,
+                            null, 0, renderer.rgba, 0, null, 0, 0, paint,
+                        )
+                    }
+                    frames++
+                    // About every 5 s: log a frame that came out mostly black, with what it drew.
+                    if (frames % 100 == 1L) {
+                        val dark = darkShare(bmp)
+                        val now = SystemClock.elapsedRealtime()
+                        if (dark > 0.6f && now - lastDarkLog > 60_000) {
+                            lastDarkLog = now
+                            AppLog.w(
+                                "Landscape",
+                                "Frame ${frames}: ${(dark * 100).toInt()} % black; ${renderer.vertexCount / 3} triangles, " +
+                                    "${rw}×$rh, at ${progress.toInt()} m, eye ${cam.eyeX.toInt()}, ${cam.eyeY.toInt()}, ${cam.eyeZ.toInt()} m, " +
+                                    "ground ${pz.toInt()} m, world ${scene.palette.skyTop.toUInt().toString(16)}",
+                            )
+                        }
+                    }
+                    true
+                } } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // A failed frame used to end the drawing for good and leave the view black.
+                    if (failures++ < 3) AppLog.e("Landscape", "Could not draw a frame", e)
+                    false
                 }
-                frame = bmp.asImageBitmap()
+                if (drawn) frame = bmp.asImageBitmap()
                 which = (which + 1) % bitmaps.size
                 val spent = SystemClock.elapsedRealtime() - started
                 delay((FRAME_MS - spent).coerceAtLeast(5))
@@ -103,3 +133,17 @@ fun LandscapeView(vm: MainViewModel, scene: Landscape, modifier: Modifier = Modi
 }
 
 private const val FRAME_MS = 50L
+
+/** Share of near-black pixels in a coarse sample of the bitmap. */
+private fun darkShare(bmp: Bitmap): Float {
+    var dark = 0
+    var all = 0
+    for (y in 4 until bmp.height step (bmp.height / 12).coerceAtLeast(1)) {
+        for (x in 4 until bmp.width step (bmp.width / 16).coerceAtLeast(1)) {
+            val c = bmp.getPixel(x, y)
+            if (((c shr 16) and 0xff) + ((c shr 8) and 0xff) + (c and 0xff) < 60) dark++
+            all++
+        }
+    }
+    return if (all == 0) 0f else dark / all.toFloat()
+}

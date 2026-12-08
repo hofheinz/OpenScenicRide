@@ -41,6 +41,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
+import org.openscenicride.app.Features
 import org.openscenicride.app.ble.BikeConnection
 import org.openscenicride.app.imagery.RideFrames
 import org.openscenicride.app.scene.TerrainTiles
@@ -87,6 +88,7 @@ fun RideScreen(vm: MainViewModel) {
 
     // Load the photos of the next ~150 m before they are needed.
     LaunchedEffect(frames, frame?.photoIndex) {
+        if (!Features.STREET_PHOTOS) return@LaunchedEffect
         val f = frames ?: return@LaunchedEffect
         val urls = ((1..PREFETCH_FRAMES).mapNotNull { k -> f.at(progress + k * RideFrames.SPACING_M) })
             .mapNotNull { f.photos[it.photoIndex].sdUrl }
@@ -110,7 +112,7 @@ fun RideScreen(vm: MainViewModel) {
     val photoAlpha by animateFloatAsState(if (photo != null) 1f else 0f, tween(PHOTO_FADE_MS), label = "photo-over-map")
 
     val hasPhotos = frames != null && frames.frames.isNotEmpty()
-    val showLandscape = chosen ?: !hasPhotos
+    val showLandscape = !Features.STREET_PHOTOS || (chosen ?: !hasPhotos)
     if (showLandscape) LaunchedEffect(route) { vm.loadLandscape() }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -172,8 +174,10 @@ fun RideScreen(vm: MainViewModel) {
 
             // Top right: photos or landscape, and leave.
             Row(modifier = Modifier.align(Alignment.TopEnd)) {
-                TextButton(onClick = { chosen = !showLandscape }) {
-                    Text(if (showLandscape) "Photos" else "Landscape", color = Color.White)
+                if (Features.STREET_PHOTOS) {
+                    TextButton(onClick = { chosen = !showLandscape }) {
+                        Text(if (showLandscape) "Photos" else "Landscape", color = Color.White)
+                    }
                 }
                 TextButton(onClick = vm::closeRideView) { Text("✕ Close", color = Color.White) }
             }

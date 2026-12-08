@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import org.openscenicride.app.Features
 import org.openscenicride.app.imagery.PhotoCoverage
 import org.openscenicride.app.library.RideLibrary
 import org.openscenicride.app.ride.Run
@@ -103,13 +104,13 @@ internal fun RoutePanel(
                 ghostM = ghost?.distanceM,
             )
             RunLine(ride, ghost, libraryEntry)
-            photos.report?.let { CoverageStrip(it, Modifier.fillMaxWidth().height(8.dp)) }
+            if (Features.STREET_PHOTOS) photos.report?.let { CoverageStrip(it, Modifier.fillMaxWidth().height(8.dp)) }
             Text(
                 "${route.minElevationM.format(0)}–${route.maxElevationM.format(0)} m above sea level",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
             )
-            PhotoSection(photos, onCheck = vm::checkPhotos)
+            if (Features.STREET_PHOTOS) PhotoSection(photos, onCheck = vm::checkPhotos)
             if (!route.hasElevation) {
                 Text(
                     "This file has no elevation data, so the route rides flat.",
