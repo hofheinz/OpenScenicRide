@@ -103,6 +103,9 @@ class RideLibrary(private val root: File, private val maxHistory: Int = DEFAULT_
     /** Where the terrain of a ride in the library is kept (so its landscape works offline), or null. */
     fun terrainFile(id: String): File? = File(root, id).takeIf { contains(id) }?.let { File(it, "terrain.bin") }
 
+    /** Where the OpenStreetMap features of a ride's landscape are kept (forests, roads, buildings…), or null. */
+    fun mapFile(id: String): File? = File(root, id).takeIf { contains(id) }?.let { File(it, "map.bin") }
+
     // --------------------------------------------------------------------------------- runs
     //
     // Finished rides of a route, for personal bests and ghosts: `<id>/runs/<start time>.json`.

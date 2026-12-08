@@ -45,6 +45,7 @@ import org.openscenicride.app.Features
 import org.openscenicride.app.imagery.PhotoSources
 import org.openscenicride.app.route.BRouter
 import org.openscenicride.app.route.Climb
+import org.openscenicride.app.scene.OsmTiles
 import org.openscenicride.app.scene.TerrainTiles
 import org.openscenicride.app.imagery.Sequences
 import org.openscenicride.app.library.RideLibrary
@@ -523,7 +524,7 @@ private fun ClimbList(vm: MainViewModel, rides: MainViewModel.PhotoRidesState) {
         }
     }
     Text(
-        "Roads © OpenStreetMap contributors (ODbL), routed by BRouter. " + TerrainTiles.ATTRIBUTION,
+        "Roads © OpenStreetMap contributors (ODbL), routed by BRouter. ${OsmTiles.CREDIT}. " + TerrainTiles.ATTRIBUTION,
         style = MaterialTheme.typography.bodySmall,
         color = colors.onSurfaceVariant,
     )

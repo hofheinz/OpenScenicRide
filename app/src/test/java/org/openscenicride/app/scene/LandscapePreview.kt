@@ -46,13 +46,54 @@ class LandscapePreview {
 
     private fun preview(route: Route, name: String, world: World, out: File) {
         val map = terrainFor(route)
-        val scene = Landscape(map, route, Palette.of(world))
+        val features = if (System.getenv("OSR_PREVIEW_NO_MAP") != null) null else featuresFor(route, map)
+        val built = System.nanoTime()
+        val scene = Landscape(map, route, Palette.of(world), features)
+        println("PREVIEW $name: scene built in ${(System.nanoTime() - built) / 1_000_000} ms; ${features?.areas?.size} areas, " +
+            "${features?.lines?.size} lines, ${features?.buildings?.size} buildings -> ${scene.routeFrom - scene.terrainCount} ribbon, " +
+            "${scene.buildingCount} buildings, ${scene.treeCount} trees")
         val slug = name.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
         println("PREVIEW $name: ${map.cols}x${map.rows}, heights ${map.heights.min()}..${map.heights.max()}, ${scene.count} triangles")
         for (f in listOf(0.02, 0.25, 0.5, 0.75, 0.98)) {
+            val started = System.nanoTime()
             val img = render(scene, route.lengthM * f, 960, 540)
+            println("PREVIEW   frame at ${(f * 100).toInt()} %: ${(System.nanoTime() - started) / 1_000_000} ms")
             File(out, "$slug-${(f * 100).toInt()}.png").writeBytes(img.toPng())
         }
+        // Projection only (as the phone's thread does before drawing), after a warm-up pass.
+        val renderer = Renderer()
+        repeat(2) { pass ->
+            val started = System.nanoTime()
+            var triangles = 0L
+            for (k in 0 until 40) {
+                val (cam, markers) = cameraAt(scene, route.lengthM * (k + 0.5) / 40, 960f / 540f)
+                renderer.render(scene, cam, 960, 540, markers)
+                triangles += renderer.vertexCount / 3
+            }
+            if (pass == 1) println("PREVIEW   projection: ${(System.nanoTime() - started) / 40 / 1_000_000.0} ms a frame, ${triangles / 40} triangles drawn on average")
+        }
+    }
+
+    /** As MainViewModel.mapFor: OpenFreeMap tiles through [OsmTiles], cached in the temp folder. */
+    private fun featuresFor(route: Route, map: Heightmap): MapFeatures {
+        val template = OsmTiles.templateFrom(fetch(OsmTiles.TILEJSON_URL).toString(Charsets.UTF_8))
+        val osm = OsmTiles(template)
+        val plan = OsmTiles.plan(map.west, map.south, map.east, map.north, route.pathPoints(800))
+        println("PREVIEW map tiles: ${plan.area.size} at zoom ${plan.areaZoom}, ${plan.detail.size} at zoom ${OsmTiles.DETAIL_ZOOM}")
+        val tiles = HashMap<Triple<Int, Int, Int>, VectorTile>()
+        val all = plan.area.map { Triple(plan.areaZoom, it.first, it.second) } + plan.detail.map { Triple(OsmTiles.DETAIL_ZOOM, it.first, it.second) }
+        for (k in all) {
+            val cache = File(System.getProperty("java.io.tmpdir"), "osr-osm/${k.first}-${k.second}-${k.third}.pbf")
+            if (!cache.isFile) { cache.parentFile.mkdirs(); cache.writeBytes(fetch(osm.url(k.first, k.second, k.third))) }
+            tiles[k] = VectorTile.decode(cache.readBytes())
+        }
+        return OsmTiles.features(plan, tiles, map.west, map.south, map.east, map.north)
+    }
+
+    private fun fetch(url: String): ByteArray {
+        val c = URI(url).toURL().openConnection()
+        c.setRequestProperty("User-Agent", "OpenScenicRide-preview")
+        return c.getInputStream().use { it.readBytes() }
     }
 
     /** As MainViewModel.terrainFor, with java.awt decoding (PNG rows read without premultiplying). */
@@ -78,7 +119,7 @@ class LandscapePreview {
     }
 
     /** One frame as LandscapeView draws it (heading over ±60 m, chase camera, rider marker). */
-    private fun render(scene: Landscape, progress: Double, w: Int, h: Int): PixelImage {
+    private fun cameraAt(scene: Landscape, progress: Double, aspect: Float): Pair<Camera, List<Marker>> {
         val route = scene.route
         val a = route.at(progress - 60); val b = route.at(progress + 60)
         var hx = scene.x(b.lon) - scene.x(a.lon); var hy = scene.y(b.lat) - scene.y(a.lat)
@@ -86,9 +127,14 @@ class LandscapePreview {
         val p = route.at(progress)
         val px = scene.x(p.lon); val py = scene.y(p.lat)
         val pz = scene.groundAt(px, py) + Landscape.ROAD_LIFT_M
+        val cam = Renderer.chaseCamera(px, py, pz, hx, hy, scene::groundAt, aspect)
+        return cam to listOf(Marker(px, py, pz, hx, hy, scene.palette.rider))
+    }
+
+    private fun render(scene: Landscape, progress: Double, w: Int, h: Int): PixelImage {
         val renderer = Renderer()
-        val cam = Renderer.chaseCamera(px, py, pz, hx, hy, scene::groundAt, w.toFloat() / h)
-        renderer.render(scene, cam, w, h, listOf(Marker(px, py, pz, hx, hy, scene.palette.rider)))
+        val (cam, markers) = cameraAt(scene, progress, w.toFloat() / h)
+        renderer.render(scene, cam, w, h, markers)
         val img = PixelImage(w, h)
         for (y in 0 until h) {
             val c = Landscape.mix(scene.palette.skyTop, scene.palette.skyHorizon, y / (h * 0.55f))

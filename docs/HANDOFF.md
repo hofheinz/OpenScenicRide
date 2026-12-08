@@ -6,7 +6,8 @@ in Claude Code (cloud sessions with the Android SDK, a real Gradle build and pus
 `main`; section 11); before that it happened in Claude chats. The repository is public at
 <https://github.com/hofheinz/OpenScenicRide>.
 
-Last updated: 8 December 2026 (build 21). Build 21 switches the street photos off and adds route
+Last updated: 8 December 2026 (build 22). Build 22 puts OpenStreetMap's forests, fields, water,
+roads and buildings into the landscape (section 5n). Build 21 switches the street photos off and adds route
 planning on the map, ridden as a landscape (section 5m); the owner reported builds 17–20 working
 apart from some black renderings. Nineteen builds have shipped, all green on CI.
 Builds 1–16 are tested on the bike: the bike link, routes with grade-driven resistance and
@@ -585,6 +586,49 @@ the way, from one camera, in one light. It complements planned routes; it does n
   Satellite imagery: not checked yet (the terms pages of EOX Sentinel-2 cloudless, Esri,
   swisstopo, IGN and basemap.at could not be reached from the session).
 
+## 5n. OpenStreetMap in the landscape (build 22)
+
+- Source: OpenFreeMap's vector tiles (OpenMapTiles schema, no account or key; the app's maps
+  already use them). The tile address comes from the TileJSON `https://tiles.openfreemap.org/planet`
+  (its `tiles` entry names the data version, e.g. `…/planet/20261122_124456_pt/{z}/{x}/{y}.pbf`).
+  Tiles arrive gzip-compressed (`Content-Encoding: gzip`): Android's client unpacks them, plain
+  Java does not; `VectorTile.decode` handles both. Checked against the Python reference decoder
+  (mapbox-vector-tile) on a real z14 tile: same layers, feature counts, point counts and classes.
+- Which tiles (`OsmTiles.plan`): area tiles over the terrain box at the most detailed zoom ≤ 13
+  with ≤ 36 tiles; detail tiles at zoom 14 within 700 m of the route, at most 100 (else none).
+  Haiger–Herborn: 25 + 23 tiles; Alpe d'Huez: 12 + 9.
+- What is read: `landcover` (wood → forest; grass; farmland; rock, scree; ice; sand; wetland),
+  `landuse` (residential and similar → town; commercial, retail, industrial, railway →
+  industry; quarry → rock), `water` (not swimming pools), `waterway` (river and canal from area
+  tiles, streams from detail tiles), `transportation` (motorway/trunk/primary, secondary/
+  tertiary, minor/service, track, rail; no paths, no tunnels; from detail tiles when there are
+  any, else only the bigger roads from area tiles), `building` (outer rings only;
+  `render_height`, default 8 m; OpenMapTiles merges a tile's buildings into one multipolygon).
+  Kept with the ride as `map.bin` (library folder, else `files/map/<key>.bin`); not kept when a
+  tile failed, so the next ride tries again. Without the map (offline, failure) the landscape
+  is built as before.
+- Landscape (`Landscape(map, route, palette, features)`): each terrain cell takes the cover of
+  the highest-priority area over its centre (`Cover.priority`: water > ice > town > industry >
+  forest > rock > scree > sand > wetland > farmland > grass); unmapped cells and grass keep the
+  height bands. Farmland is a patchwork of four field colours in 3 × 3-cell blocks. Roads,
+  railways and rivers are ribbons (resampled every 25 m, 0.8–1.2 m above the ground, widths in
+  `LineKind`; at most 60 000 triangles, the most important kinds first); the route ribbon
+  stays on top (2.5 m, depth bias 6 m). Buildings within 900 m of the route (nearest 2500) are
+  blocks: walls lit by their facing, flat roofs in three colours. Trees: three per forest cell,
+  a few in grass, fields and towns, some leafy in the valleys; at most 60 000. The Moon and
+  Mars ignore the map; Storm uses darker map colours.
+- Renderer: ribbons within 3 km (one visibility test per pair of triangles), buildings within
+  2.5 km, each tested once at its roof's centre.
+- Seen in the JVM previews (`LandscapePreview`, which now loads the map through the same
+  `OsmTiles` code): Haiger–Herborn shows Haiger's houses, the A45 junction, the railway, the
+  forested hills and a lake; Alpe d'Huez shows Le Bourg-d'Oisans and the Romanche, forest and
+  meadows on the hairpins, and the resort at the top.
+- Cost (projection only, JVM on the sandbox, 960 × 540, mean of 40 frames along the route):
+  Haiger–Herborn 2.5 ms without the map, 6.1 ms with it (about 6 000 vs 14 700 triangles drawn);
+  Alpe d'Huez 3.1 ms. The phone also draws the triangles; the ride view now logs its frame time
+  every ~30 s ("x ms a frame (aim: under 50)"). If the tablet is too slow, build 23 (OpenGL ES)
+  is the answer.
+
 ## 6. Code map
 
 ```
@@ -621,9 +665,12 @@ app/src/main/java/org/openscenicride/app/
   ride/Runs.kt                 Runs, run recorder, time formatting (unit-tested)
   sim/World.kt                 Earth, Moon, Mars, Storm: physics and effective grade (tested)
   scene/Heightmap.kt           Terrain grid, terrain-tile decoding and tile maths (tested)
-  scene/Landscape.kt           Triangles, colours, light, road and trees; palettes per world
+  scene/Landscape.kt           Triangles, colours, light, road, map cover, ribbons, buildings, trees; palettes
   scene/Renderer.kt            Camera, projection, clipping, culling, haze, sorting (tested)
   scene/TerrainTiles.kt        Terrain tile address and required attribution
+  scene/VectorTile.kt          Mapbox Vector Tile (protobuf) decoder, gzip-aware (tested)
+  scene/OsmTiles.kt            OpenFreeMap tiles: which to load, OpenMapTiles classes → features (tested)
+  scene/MapFeatures.kt         Areas (Cover), lines (LineKind), buildings; saved as map.bin (tested)
   route/Climbs.kt              Famous climbs and their BRouter requests
   route/BRouter.kt             BRouter addresses (points, profile) and its error texts (tested)
   ui/LandscapeView.kt          Draws the rendered scene ~20 times a second
@@ -703,7 +750,17 @@ use. Before distributing the app publicly, create a private key, store it as a G
 secret, and change `app/build.gradle.kts` to read it from there. Changing the key means
 uninstalling the old app once.
 
-## 10. Test checklist (v0.4, build 21: planned routes, landscape only)
+## 10. Test checklist (v0.4, build 22: OpenStreetMap in the landscape)
+
+1. Ride a climb or a planned route through a village: "Loading the map… n of m", then forests
+   (dark green with trees), fields, lakes and rivers, roads and railways, and houses.
+2. Ride it again (or offline): the map comes from the ride's folder without loading.
+3. Moon and Mars: no map (as before); Storm: the map in darker colours.
+4. Smoothness on the phone and the tablet: share a log after a few minutes of riding; look for
+   "ms a frame" lines.
+5. Credits: the ride view shows "Map: OpenFreeMap, © OpenMapTiles, © OpenStreetMap contributors".
+
+## 10a. Checklist build 21 (planned routes, landscape only)
 
 1. Rides opens on **Plan**. "Go to a place" (e.g. Herborn) centres the map.
 2. Tap a start and a finish: after a moment "x km · y m up" and the road on the map; tap a third

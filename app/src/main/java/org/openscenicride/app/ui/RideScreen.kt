@@ -44,6 +44,7 @@ import kotlinx.coroutines.launch
 import org.openscenicride.app.Features
 import org.openscenicride.app.ble.BikeConnection
 import org.openscenicride.app.imagery.RideFrames
+import org.openscenicride.app.scene.OsmTiles
 import org.openscenicride.app.scene.TerrainTiles
 import androidx.compose.runtime.saveable.rememberSaveable
 import org.openscenicride.app.ride.Run
@@ -232,6 +233,9 @@ fun RideScreen(vm: MainViewModel) {
                 note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
                 if (showLandscape) {
                     Text(TerrainTiles.SHORT_CREDIT, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.7f), maxLines = 1)
+                    if (landscape.scene?.features != null) {
+                        Text(OsmTiles.CREDIT, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.7f), maxLines = 1)
+                    }
                 } else {
                     photo?.let {
                         Text(photoCredit(it), style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.7f), maxLines = 1)

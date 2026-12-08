@@ -52,6 +52,9 @@ import org.openscenicride.app.route.BRouter
 import org.openscenicride.app.route.Climb
 import org.openscenicride.app.scene.Heightmap
 import org.openscenicride.app.scene.Landscape
+import org.openscenicride.app.scene.MapFeatures
+import org.openscenicride.app.scene.OsmTiles
+import org.openscenicride.app.scene.VectorTile
 import org.openscenicride.app.scene.Palette
 import org.openscenicride.app.scene.TerrainTiles
 import org.openscenicride.app.log.AppLog
@@ -1256,6 +1259,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val landscape: StateFlow<LandscapeState> = _landscape.asStateFlow()
     private var landscapeJob: Job? = null
     private var terrain: Pair<String, Heightmap>? = null
+    private var mapFeatures: Pair<String, MapFeatures>? = null
 
     /**
      * Prepares the landscape of the current route: terrain from the open Terrain Tiles around
@@ -1273,9 +1277,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val map = terrain?.takeIf { it.first == key }?.second ?: withContext(Dispatchers.IO) { terrainFor(route, key) }
                 terrain = key to map
-                val scene = withContext(Dispatchers.Default) { Landscape(map, route, Palette.of(_world.value)) }
+                // The map is a bonus: without it (offline, OpenFreeMap down) the landscape still works.
+                val features = mapFeatures?.takeIf { it.first == key }?.second ?: try {
+                    withContext(Dispatchers.IO) { mapFor(route, key, map) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLog.e(TAG, "Landscape: no map features", e)
+                    null
+                }
+                if (features != null) mapFeatures = key to features
+                _landscape.update { it.copy(step = "Building the landscape…") }
+                val scene = withContext(Dispatchers.Default) { Landscape(map, route, Palette.of(_world.value), features) }
                 if (routeKey == key) _landscape.value = LandscapeState(key, scene = scene)
-                AppLog.d(TAG, "Landscape: ${map.cols} × ${map.rows} terrain points, ${scene.count} triangles, ${scene.treeCount} trees")
+                AppLog.d(
+                    TAG,
+                    "Landscape: ${map.cols} × ${map.rows} terrain points, ${scene.count} triangles " +
+                        "(${scene.routeFrom - scene.terrainCount} for the map's roads and rivers), ${scene.buildingCount} buildings, " +
+                        "${scene.treeCount} trees" + if (features == null) "; no map" else "",
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1290,9 +1310,62 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val scene = _landscape.value.scene ?: return
         val key = _landscape.value.key
         viewModelScope.launch {
-            val again = withContext(Dispatchers.Default) { Landscape(scene.map, scene.route, Palette.of(_world.value)) }
+            val again = withContext(Dispatchers.Default) { Landscape(scene.map, scene.route, Palette.of(_world.value), scene.features) }
             if (_landscape.value.key == key) _landscape.value = LandscapeState(key, scene = again)
         }
+    }
+
+    /**
+     * OpenStreetMap features around the route from OpenFreeMap's vector tiles (see [OsmTiles]),
+     * kept with the ride (or under files/map/) so they also work offline.
+     */
+    private suspend fun mapFor(route: Route, key: String, map: Heightmap): MapFeatures {
+        val file = rideLibrary.mapFile(key) ?: File(getApplication<Application>().filesDir, "map/$key.bin")
+        if (file.isFile) {
+            runCatching { file.inputStream().use { MapFeatures.read(it) } }.getOrNull()?.let { return it }
+        }
+        _landscape.update { it.copy(step = "Loading the map…") }
+        val template = OsmTiles.templateFrom(Http.get(OsmTiles.TILEJSON_URL, USER_AGENT))
+        val osm = OsmTiles(template)
+        val plan = OsmTiles.plan(map.west, map.south, map.east, map.north, route.pathPoints(800))
+        AppLog.d(TAG, "Map: ${plan.area.size} tiles at zoom ${plan.areaZoom}, ${plan.detail.size} at zoom ${OsmTiles.DETAIL_ZOOM} (${template.substringBefore("{z}")})")
+        val keys = plan.area.map { Triple(plan.areaZoom, it.first, it.second) } + plan.detail.map { Triple(OsmTiles.DETAIL_ZOOM, it.first, it.second) }
+        val tiles = ConcurrentHashMap<Triple<Int, Int, Int>, VectorTile>()
+        val done = AtomicInteger()
+        val failed = AtomicInteger()
+        var bytes = 0L
+        coroutineScope {
+            val permits = Semaphore(PHOTO_PARALLEL_REQUESTS)
+            keys.map { k ->
+                async {
+                    permits.withPermit {
+                        try {
+                            val raw = Http.getBytes(osm.url(k.first, k.second, k.third), USER_AGENT)
+                            synchronized(tiles) { bytes += raw.size }
+                            tiles[k] = VectorTile.decode(raw, OSM_LAYERS)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            if (failed.incrementAndGet() <= 3) AppLog.w(TAG, "Map tile ${k.first}/${k.second}/${k.third}: ${e.message}")
+                        }
+                        _landscape.update { it.copy(step = "Loading the map… ${done.incrementAndGet()} of ${keys.size}") }
+                    }
+                }
+            }.awaitAll()
+        }
+        if (tiles.isEmpty()) error("no map tile could be loaded (${failed.get()} failed)")
+        val features = withContext(Dispatchers.Default) { OsmTiles.features(plan, tiles, map.west, map.south, map.east, map.north) }
+        AppLog.d(
+            TAG,
+            "Map: ${tiles.size} tiles, ${bytes / 1024} KB, ${failed.get()} failed: ${features.areas.size} areas, " +
+                "${features.lines.size} lines, ${features.buildings.size} buildings",
+        )
+        // A map with missing tiles is shown but not kept, so the next ride tries again.
+        if (failed.get() == 0) {
+            file.parentFile?.mkdirs()
+            file.outputStream().use { features.write(it) }
+        }
+        return features
     }
 
     private suspend fun terrainFor(route: Route, key: String): Heightmap {
@@ -1771,6 +1844,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private const val MOVING_SPEED_MS = 0.3
         private const val TERRAIN_MARGIN_M = 3000.0
         private const val MAX_PLAN_POINTS = 25
+        private val OSM_LAYERS = setOf("landcover", "landuse", "water", "waterway", "transportation", "building")
         private const val PLAN_DEBOUNCE_MS = 1200L
         private const val TERRAIN_SPACING_M = 70.0
         private const val TERRAIN_MAX_CELLS = 220

@@ -61,13 +61,32 @@ class Renderer {
         }
         v = emit(kept, v)
 
-        // Layer 2: road, trees and riders, where no hill hides them.
+        // Layer 2: the map's ribbons, the route, buildings, trees and riders, where no hill hides them.
         kept = 0
-        for (i in scene.terrainCount until scene.count) {
+        val ribbonFar = minOf(far, RIBBON_VIEW_M)
+        // Ribbons come in pairs of triangles (one quad per stretch): one visibility test per pair.
+        var pairVisible = false
+        for (i in scene.terrainCount until scene.routeTo) {
             System.arraycopy(tri, i * 9, p, 0, 9)
-            val mx = (p[0] + p[3] + p[6]) / 3; val my = (p[1] + p[4] + p[7]) / 3; val mz = (p[2] + p[5] + p[8]) / 3
-            if (!inRange(mx, my, far) || hidden(scene, mx, my, mz)) continue
-            repeat(project(p, kept, twoSided = true, far)) { finish(kept++, scene.colors[i], hazeFrom, far, haze, 0f) }
+            val isRoute = i >= scene.routeFrom
+            if ((i - (if (isRoute) scene.routeFrom else scene.terrainCount)) % 2 == 0) {
+                val mx = (p[0] + p[3] + p[6]) / 3; val my = (p[1] + p[4] + p[7]) / 3; val mz = (p[2] + p[5] + p[8]) / 3
+                pairVisible = inRange(mx, my, if (isRoute) far else ribbonFar) && !hidden(scene, mx, my, mz)
+            }
+            if (!pairVisible) continue
+            // The route wins over a mapped road in the same place.
+            val bias = if (isRoute) ROUTE_DEPTH_BIAS else 0f
+            repeat(project(p, kept, twoSided = true, far)) { finish(kept++, scene.colors[i], hazeFrom, far, haze, bias) }
+        }
+        val top = scene.buildingTop
+        for (b in 0 until scene.buildingCount) {
+            val bx = top[b * 3]; val by = top[b * 3 + 1]; val bz = top[b * 3 + 2]
+            if (!inRange(bx, by, BUILDING_VIEW_M) || hidden(scene, bx, by, bz)) continue
+            val first = scene.buildingFirst[b]
+            for (i in first until first + scene.buildingTriangles[b]) {
+                System.arraycopy(tri, i * 9, p, 0, 9)
+                repeat(project(p, kept, twoSided = true, far)) { finish(kept++, scene.colors[i], hazeFrom, far, haze, 0f) }
+            }
         }
         val t = scene.trees
         for (i in 0 until scene.treeCount) {
@@ -234,6 +253,9 @@ class Renderer {
         const val NEAR_M = 4f
         const val MARKER_DEPTH_BIAS = 40f
         const val TREE_VIEW_M = 2500f
+        const val RIBBON_VIEW_M = 3000f
+        const val BUILDING_VIEW_M = 2500f
+        const val ROUTE_DEPTH_BIAS = 6f
         private const val OCCLUSION_SAMPLES = 10
         private const val OCCLUSION_TOLERANCE_M = 4f
         private val FACE_LIGHT = floatArrayOf(1.0f, 0.8f, 0.65f, 0.5f)

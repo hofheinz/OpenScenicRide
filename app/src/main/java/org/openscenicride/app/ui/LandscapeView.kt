@@ -58,6 +58,9 @@ fun LandscapeView(vm: MainViewModel, scene: Landscape, modifier: Modifier = Modi
             var frames = 0L
             var failures = 0
             var lastDarkLog = 0L
+            var statFrames = 0
+            var statMs = 0L
+            var statTriangles = 0L
             var hx = 0f
             var hy = 1f
             var first = true
@@ -125,6 +128,15 @@ fun LandscapeView(vm: MainViewModel, scene: Landscape, modifier: Modifier = Modi
                 if (drawn) frame = bmp.asImageBitmap()
                 which = (which + 1) % bitmaps.size
                 val spent = SystemClock.elapsedRealtime() - started
+                // Every 600 frames (about half a minute): how long a frame takes, for the log.
+                statFrames++; statMs += spent; statTriangles += renderer.vertexCount / 3
+                if (statFrames == 600) {
+                    AppLog.d(
+                        "Landscape",
+                        "${statMs / statFrames} ms a frame (aim: under $FRAME_MS), ${statTriangles / statFrames} triangles, ${rw}×$rh",
+                    )
+                    statFrames = 0; statMs = 0; statTriangles = 0
+                }
                 delay((FRAME_MS - spent).coerceAtLeast(5))
             }
         }

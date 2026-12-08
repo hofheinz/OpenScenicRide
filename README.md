@@ -58,7 +58,9 @@ The Domyos protocol handling is ported from [QZ (qdomyos-zwift)](https://github.
 by Roberto Viola and contributors, also GPL-3.0. Thank you.
 
 Landscapes and climbs (since build 18): roads © OpenStreetMap contributors (ODbL), routed by
-[BRouter](https://brouter.de/). Terrain from the open
+[BRouter](https://brouter.de/). Forests, fields, water, roads and buildings in the landscape
+(since build 22) from [OpenFreeMap](https://openfreemap.org/)'s vector tiles: © OpenMapTiles,
+© OpenStreetMap contributors (ODbL). Terrain from the open
 [Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) (Mapzen, AWS Open Data), which
 require this attribution: ArcticDEM terrain data DEM(s) were created from DigitalGlobe, Inc.,
 imagery and funded under National Science Foundation awards 1043681, 1559691, and 1542736;
