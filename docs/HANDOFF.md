@@ -1,35 +1,21 @@
 # OpenScenicRide – project handoff
 
 This file is the project's memory. It records what the owner asked for, what was decided and
-why, how the bike protocols work, and what comes next. To continue the work in a new chat with
-Claude (or to bring in a contributor), share this file plus the latest app log and, if a build
-failed, the error output from GitHub Actions. The repository is public at
-<https://github.com/hofheinz/OpenScenicRide>, so Claude can read the current code there
-(section 11).
+why, how the bike protocols work, and what comes next. Since 8 December 2026 the work happens
+in Claude Code (cloud sessions with the Android SDK, a real Gradle build and push access to
+`main`; section 11); before that it happened in Claude chats. The repository is public at
+<https://github.com/hofheinz/OpenScenicRide>.
 
-Last updated: 29 November 2026. Milestone 1 tested on the bike (build 1). v0.2 tested on the bike
-(builds 2 and 3): routes, profile, grade-driven resistance, pausing and reconnecting all work
-(the beep-and-reset loop of build 2 is explained in section 4). Milestone 3 has started with
-v0.3: a Panoramax photo-coverage check along the route (section 5b). On the Haiger–Herborn
-route it found photos facing forward along only 17 % (nearly all between km 8 and 10, around
-Dillenburg), so v0.3 build 5 added *photo rides*: find Panoramax sequences near a place and
-ride along one (section 5c). Build 6 fixed elevation errors (HTTP 429) and added a preview
-(slideshow and map) and maps (section 5d); tested: works well. Build 7 fixes the preview slider,
-gives the ride list real lengths (they were lower bounds off by up to 50×), and makes the app
-run on Android 8+ and on tablets in landscape (section 5e); tested OK on the phone. Build 8 adds
-the back button behaviour, a road-type filter and search radius for photo rides, and a ride
-library (history and favourites, section 5f); tested. Build 9 fixes rides built from scattered
-photo collections (a "150 km" ride near Haiger that led to Spain) and adds sorting and
-favourites from the search. Build 10 adds the **ride view** (section 5g); tested: works well.
-Build 11: consistent lengths in the ride list, bigger favourite stars, riding only a section
-of a route, moving to another spot during a ride, and a forward zoom between photos; tested
-OK except "Longest first" still not sorting by the shown length. Build 12 fixes that and adds
-riding in the background (section 5h) and smoother photo/map gaps. Build 13 adds offline
-photos for favourites (section 5i). Both tested OK. Build 14 adds KartaView as a second
-photo source (section 5j); its searches failed with HTTP 404 (KartaView moved its API).
-Build 15 uses the new address: the search works, but KartaView photos do not load (KartaView's
-storage problem). Build 16 tries every address form of a KartaView photo, checks that a
-KartaView sequence's photos arrive before previewing or riding it, and reports the cause.
+Last updated: 8 December 2026 (after build 19). Nineteen builds have shipped, all green on CI.
+Builds 1–16 are tested on the bike: the bike link, routes with grade-driven resistance and
+reconnecting (v0.1, v0.2; section 4), Panoramax photo rides with preview, maps, ride view,
+library, riding in the background and offline favourites (v0.3; sections 5b–5i) all work.
+KartaView (builds 14–16, section 5j) finds sequences, but its photos do not load because of
+KartaView's storage. Builds 17–19 await the owner's first test: ghost rides, personal bests and
+worlds (5k), the 3D landscape and famous climbs (5l); build 18's climbs failed on the BRouter
+URL, fixed in build 19. On 8 December 2026 build 19 was built for the first time with real
+Gradle outside CI (`assembleRelease` and all 85 unit tests pass) and BRouter's answers for all
+seven climbs were checked (section 5l). The current checklist is section 10.
 
 ## 1. Goal
 
@@ -528,7 +514,7 @@ the way, from one camera, in one light. It complements planned routes; it does n
   device.
 - Climbs (`route/Climbs.kt`): Alpe d'Huez, Mont Ventoux (Bédoin), Tourmalet (Luz), Galibier
   (Valloire), Stelvio (Prato), Gotthard (Airolo), Klausen (Linthal). Start and summit
-  coordinates are approximate, from memory (unverified); BRouter (`fastbike` profile,
+  coordinates are approximate, typed from memory; BRouter (`fastbike` profile,
   `https://brouter.de/brouter?lonlats=…&profile=fastbike&alternativeidx=0&format=gpx`) finds the
   road; if its length differs from the classic figure by more than 25 %, the route panel says
   so. Rides → Climbs → "Ride this climb" keeps it in the library (source "climb").
@@ -536,6 +522,15 @@ the way, from one camera, in one light. It complements planned routes; it does n
   illegal in a Java URI, so it is sent as %7C (the server decodes it); the test now parses every
   climb address with java.net.URI. The Rides view buttons (Find, Climbs, Favourites, History)
   scroll sideways on narrow screens instead of squeezing the last one.
+- Checked 8 December 2026 against the real BRouter (same URLs as the app) and parsed with the
+  app's own `Route.fromGpx`: every climb finds its road, within the 25 % warning by far.
+  BRouter km / classic km, climbing m / classic m, bottom → top m: Alpe d'Huez 14.6 / 13.8,
+  1136 / 1071, 718 → 1822; Ventoux 21.6 / 21.5, 1597 / 1610, 315 → 1906; Tourmalet 18.3 / 19.0,
+  1411 / 1404, 717 → 2116; Galibier 18.0 / 18.1, 1240 / 1245, 1403 → 2642; Stelvio 25.2 / 24.3,
+  1855 / 1808, 905 → 2758; Gotthard 13.0 / 12.9, 940 / 930, 1167 → 2107; Klausen 22.6 / 23.0,
+  1336 / 1290, 650 → 1980. The tops match the passes' known heights (Klausen's 1948 m pass
+  reads ~30 m high in BRouter's elevation data). Which variant of a road BRouter picks (e.g.
+  Gotthard's old Tremola or the new road) was not checked on a map.
 
 ## 6. Code map
 
@@ -607,50 +602,37 @@ quiet overlay of 3–4 figures.
 ## 7. Milestones
 
 1. **Bike link (v0.1).** Connect, live data, resistance buttons, hand-set grade with physics
-   and auto resistance, log sharing, CI. *Status: done. Build 1 installed and tested on the
-   EB 900 on 29 November 2026: data, resistance changes and auto resistance all work.*
-2. **Route player core (v0.2, current).** *Done, pending CI and bike test:* console power;
-   faster init; automatic reconnect when the console sleeps and wakes; GPX import from any
-   file (kept in the app's storage, so it survives restarts, with progress saved every 10 s);
-   route model with resampled (10 m), smoothed (±60 m triangular) elevation and grade over
-   ±20 m, clamped to ±25 %; position along the route from virtual distance; elevation profile
-   with progress; resistance from the route's grade. *Still to do:* MapLibre map (OpenFreeMap
-   tiles); a proper ride screen; foreground service so rides survive screen-off and leaving
-   the app; a route library instead of the single current route.
-   *Build 3 (tested OK):* GPX files open from file managers and "Share" in other apps (VIEW and SEND
-   intent filters, `singleTask` so the running bike connection keeps going); the route panel
-   also shows before connecting; opening a route switches on "Change resistance with the
-   grade", and the route panel says so when it is off.
-3. **Street-level photos (v0.3, current).** *Done:* `ImageryProvider` interface; Panoramax
-   provider; coverage check along the route with log summary and cached photo list (tested:
-   works; Haiger–Herborn has little coverage); photo rides (tested in build 5, fixed in build 6).
-   *Done, pending test:* preview slideshow, maps, photo loading and 360° cropping (section 5d).
-   *Done:* the ride view (section 5g), forward zoom, riding a section, moving during a ride.
-   *Done, pending test:* riding in the background (5h), offline photos for favourites (5i).
-   *Done, pending test:* KartaView as a second source (5j). *Next candidates:* route planning
-   inside the app (milestone 4); Mapilio as a third keyless source.
-   *Next:* prefetch and cache images along the route; choose the image by position and
-   heading (360° panoramas cropped to the direction of travel); smooth crossfade/zoom player;
-   map fallback where there is no coverage; attribution and licence display. Mapillary is
-   dropped for now (section 2).
+   and auto resistance, log sharing, CI. *Done and tested (build 1).*
+2. **Route player core (v0.2).** Console power, auto-reconnect, GPX import (also from other
+   apps), resampled and smoothed route model, elevation profile, resistance from the grade.
+   *Done and tested (builds 2–3).*
+3. **Street-level photos and rides (v0.3, current).** *Done and tested:* `ImageryProvider`,
+   Panoramax coverage check and photo rides, preview slideshow, maps (MapLibre, OpenFreeMap),
+   ride view, ride library, riding a section, background riding, offline favourites
+   (builds 4–13). *Done, half working:* KartaView as a second source (builds 14–16; search
+   works, photos do not load). *Done, pending test:* ghost rides, personal bests, worlds
+   (build 17); 3D landscape and famous climbs (builds 18–19).
+   *Next candidates:* landscape camera choices; real forests, lakes and rivers from
+   OpenStreetMap; target-power workouts; splitting `ui/MainViewModel.kt`.
 4. **Route planning.** Tap waypoints on the map; BRouter routing with bike profiles and
-   elevation; route library; show photo coverage along candidate routes (quality over
-   coverage).
+   elevation; show photo coverage along candidate routes (quality over coverage). BRouter is
+   already used for the climbs (5l).
 5. **Rides and polish.** Recording and export (FIT/GPX), heart-rate strap, settings (rider
-   weight etc.), power calibration, general polish.
+   weight etc.), power calibration, workouts, general polish.
 
 ## 8. Open questions
 
 - Answered: the EB 900 has only the Domyos service (FTMS advertised, not offered); 15 levels;
   resistance commands work within ~1.5 s; the console has no watt display; hand-grip heart rate
   arrives in byte 18; the console shows a Bluetooth "B" while connected.
-- Other keyless photo sources: KartaView (Grab; CC BY-SA; app still updated in 2026). Its old
-  1.0 API is said to work without a key (third-party notes, unverified): POST form
-  `https://api.openstreetcam.org/1.0/list/nearby-photos/` (`lat`, `lng`, `radius`) and
-  `/1.0/sequence/photo-list/` (`sequenceId`), photo fields being storage paths to prefix with
-  `https://api.openstreetcam.org/`; the 2.0 API wants authentication. Mostly phone photos from
-  cars. Mapillary needs a developer token (owner declined). Wikimedia Commons has geotagged
-  photos but no sequences.
+- KartaView (section 5j): the search at `api.kartaview.org` works, the photos do not load
+  (KartaView's storage; their issues #398, #399, #406). If it stays broken, make "Photos from"
+  default to Panoramax. Other photo sources: Mapillary needs a developer token (owner
+  declined); Mapilio only with its written permission; Wikimedia Commons has geotagged photos
+  but no sequences.
+- Builds 17–19 on the bike: does the landscape run smoothly on the S24+ and the older tablet
+  (`ui/LandscapeView.kt`: 50–70 % resolution, ~20 frames a second, `Canvas.drawVertices`)?
+- Tablet and Android 8–12 behaviour has never been tested on a device.
 - What puts the console into its start state (byte 22 = `06`), and does it leave it by itself
   when pedalling resumes? Build 3 logs both transitions.
 - Does a short stop still lose the resistance with build 3 (it should be restored within ~4 s)?
@@ -795,19 +777,16 @@ Search the Rides tab near a place; "Ride this" on a long sequence; send the log.
 
 ## 11. Working on the code with Claude
 
-- The repository is public, so Claude can clone it in its sandbox and read the current code.
-  Committing needs write access: the owner gives Claude a fine-grained GitHub token limited to
-  this repository (Contents: read and write; add Workflows only for changes under
-  `.github/workflows`) with a short expiry, and revokes it after the session. A token is
-  needed again in each new chat. Without one, Claude hands over a patch for `git am` or a zip
-  of the changed files.
-- After pushing, Claude can follow the CI run through the GitHub API (the repository is public)
-  and fix a failed build in the same session, if the failure is visible from there.
-- Claude's sandbox has no Android SDK and cannot reach Google's Maven repository, so it cannot
-  run Gradle. What it can do: compile the pure-Kotlin code and unit tests with `kotlinc` (from
-  the JetBrains GitHub release) and run the tests with a minimal JUnit stand-in; and type-check
-  the Android code against the real `android.jar` (API 35, from the GitHub repository
-  Sable/android-platforms) and the real MapLibre classes (AAR from the maplibre-native GitHub
-  release), with hand-written signature stubs only for Compose, AndroidX and coroutines. CI is
-  the first real build. Claude cannot read CI logs (they are served from a host its sandbox
-  cannot reach), only which step failed, so a failed build needs the error text from the owner.
+- Since 8 December 2026: Claude Code cloud sessions on the personal environment
+  "OpenScenicRide", which allows the Android SDK download (`dl.google.com`) and the app's
+  services (Panoramax, BRouter, Open-Meteo, KartaView, OpenFreeMap; Terrain Tiles on S3 and
+  Google's Maven repository were reachable already). Claude installs the SDK (command-line
+  tools, `platforms;android-35`, `build-tools;34.0.0`) to `/opt/android-sdk`, writes
+  `local.properties` (git-ignored), and runs `./gradlew assembleRelease testReleaseUnitTest`
+  before every push. It calls the real services to check their answers.
+- GitHub access comes from the owner's connected GitHub account and the Claude GitHub App; no
+  tokens are handed over. The owner allowed pushing to `main` directly; CI then builds the APK
+  as before. Claude can read CI runs through the GitHub API.
+- Earlier (chats, builds 1–19): no Android SDK and no Gradle; the code was type-checked against
+  `android.jar`, the MapLibre AAR and hand-written stubs, and CI was the first real build.
+  Patches were pushed with a short-lived fine-grained token per chat.
